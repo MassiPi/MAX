@@ -141,6 +141,13 @@ class MaxScheduleCard extends HTMLElement {
     this._render();
   }
 
+  async _fetch() {
+    let r = await this._call(this._config.get_service, { entity_id: this._config.entity }, true);
+    if (r && r[this._config.entity]) r = r[this._config.entity];
+    if (r && r.program) r = r.program;
+    return this._normalize(r);
+  }
+
   _normalize(raw) {
     const out = {};
     for (const [k] of DAYS) {
@@ -173,16 +180,33 @@ class MaxScheduleCard extends HTMLElement {
   async _save() {
     const err = this._validate();
     if (err) { this._status = { kind: "error", msg: err }; return this._render(); }
-    const program = {};
-    for (const [k] of DAYS) program[k] = this._prog[k].map((s) => ({ until: toStr(s.until), temp: s.temp }));
+    const ser = (prog) => {
+      const out = {};
+      for (const [k] of DAYS) out[k] = prog[k].map((s) => ({ until: toStr(s.until), temp: s.temp }));
+      return JSON.stringify(out);
+    };
+    const sent = ser(this._prog);
+    const program = JSON.parse(sent);
     this._status = { kind: "loading", msg: "Scrivo sul dispositivo…" };
     this._render();
     try {
       await this._call(this._config.set_service, { entity_id: this._config.entity, program });
-      this._orig = clone(this._prog);
-      this._status = { kind: "ok", msg: "Programma salvato" };
     } catch (e) {
       this._status = { kind: "error", msg: `Salvataggio fallito: ${e.message || e.code || e}` };
+      return this._render();
+    }
+    try {
+      const fresh = await this._fetch();   // rilettura: l'update_config del backend è già stato fatto
+      if (ser(fresh) === sent) {
+        this._orig = clone(this._prog);
+        this._status = { kind: "ok", msg: "Salvato correttamente: la lettura dal Cube coincide" };
+      } else {
+        this._orig = fresh;                // Salva resta attivo, l'editor resta com'è
+        this._status = { kind: "error", msg: "Salvato, ma il Cube riporta un programma diverso: le tue modifiche restano qui. Aggiorna per vedere quello del Cube." };
+      }
+    } catch (e) {
+      this._orig = clone(this._prog);
+      this._status = { kind: "error", msg: `Salvato, ma rilettura fallita: ${e.message || e.code || e}` };
     }
     this._render();
   }

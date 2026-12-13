@@ -359,7 +359,12 @@ class MaxCube(MaxDevice):
                 thermostat.mode,
                 byte_cmd
             )
-            (self.duty, status_code, self.memory) = self.__commander.send_radio_msg(byte_cmd)
+
+            result = self.__commander.send_radio_msg(byte_cmd)
+            if not result:
+                return False
+            (self.duty, status_code, self.memory) = result
+        
             if status_code == '0':
                 thermostat.mode = mode
                 if temperature > 0:
@@ -395,7 +400,11 @@ class MaxCube(MaxDevice):
                 byte_cmd
             )
 
-            (self.duty, status_code, self.memory) = self.__commander.send_radio_msg(byte_cmd)
+            result = self.__commander.send_radio_msg(byte_cmd)
+            if not result:
+                return False
+            (self.duty, status_code, self.memory) = result
+        
             if status_code == '0':
                 thermostat.mode = mode
                 #trigger an update
@@ -427,9 +436,12 @@ class MaxCube(MaxDevice):
             command += to_hex(n_from_day_of_week(day))
             for heat, time in heat_time_tuples:
                 command += temp_and_time(heat, time)
-        
-        logger.error(command)
-        (self.duty, status_code, self.memory) = self.__commander.send_radio_msg(command)
+
+        result = self.__commander.send_radio_msg(command)
+        if not result:
+            return False
+        (self.duty, status_code, self.memory) = result
+
         if status_code == '0':
             return True
         else:
@@ -589,7 +601,11 @@ class MaxCube(MaxDevice):
             byte_cmd
         )
 
-        (self.duty, status_code, self.memory) = self.__commander.send_radio_msg(byte_cmd)
+        result = self.__commander.send_radio_msg(byte_cmd)
+        if not result:
+            return False
+        (self.duty, status_code, self.memory) = result
+        
         logger.debug(
             "Result: duty %s status %s memory %s",
             self.duty, status_code, self.memory
@@ -638,7 +654,11 @@ class MaxCube(MaxDevice):
             byte_cmd
         )
 
-        (self.duty, status_code, self.memory) = self.__commander.send_radio_msg(byte_cmd)
+        result = self.__commander.send_radio_msg(byte_cmd)
+        if not result:
+            return False
+        (self.duty, status_code, self.memory) = result
+        
         logger.debug(
             "Result: duty %s status %s memory %s",
             self.duty, status_code, self.memory
@@ -689,8 +709,7 @@ def temp_and_time(temp, time):
     assert mins % 5 == 0, "Time must be a multiple of 5 mins"
     mins = hours * 60 + mins
     bits = format(temp, "07b") + format(int(mins / 5), "09b")
-    return to_hex(int(bits, 2))
-
+    return format(int(bits, 2), "04X")   # sempre 2 byte
 
 def to_hex(value):
     "Return value as hex word"

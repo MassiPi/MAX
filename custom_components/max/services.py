@@ -21,6 +21,7 @@ DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 MAX_SLOTS = 7            # set_programme lavora con 7 fasce al giorno
 MIN_TEMP, MAX_TEMP = 5.0, 30.0
 DAY_DELAY = 1.0          # pausa (s) tra un giorno e l'altro, per non martellare la radio del Cube
+READ_BACK_DELAY = 2.0    # pausa (s) tra un invio di programma e la rilettura dal cube della config
 TIME_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$|^24:00$")
 
 SLOT = vol.Schema({vol.Required("until"): cv.string, vol.Required("temp"): vol.Coerce(float)})
@@ -138,6 +139,9 @@ def _write(coordinator, device, program: dict) -> None:
         if ok:  # None = giorno invariato, saltato da set_programme
             sent.append(day)
             time.sleep(DAY_DELAY)
+    if not sent:
+        return
+    time.sleep(READ_BACK_DELAY)
     with coordinator.mutex:
         try:
             coordinator.cube.update_config(device.rf_address)
@@ -153,10 +157,6 @@ async def _set_program(call: ServiceCall) -> None:
     except OSError as err:
         raise HomeAssistantError(f"Scrittura sul Cube fallita: {err}") from err
     await coordinator.async_request_refresh()
-
-
-
-
 
 LETTER = vol.All(cv.string, vol.Match(r"^[A-Za-z]$"))
 SEND_SCHEMA = vol.Schema(

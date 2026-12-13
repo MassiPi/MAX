@@ -17,7 +17,7 @@ L_REPLY_CMD = L_MSG.reply_cmd()
 UPDATE_TIMEOUT = Timeout("update", 10.0)
 CONNECT_TIMEOUT = Timeout("connect", 2.0)
 FLUSH_INPUT_TIMEOUT = Timeout("flush-input", 0)
-SEND_RADIO_MSG_TIMEOUT = Timeout("send-radio-msg", 2.0)
+SEND_RADIO_MSG_TIMEOUT = Timeout("send-radio-msg", 5.0)
 CMD_REPLY_TIMEOUT = Timeout("cmd-reply", 2.0)
 
 
@@ -75,15 +75,16 @@ class Commander(object):
             self.disconnect()
         return self.get_unsolicited_messages()
 
-    def send_radio_msg(self, hex_radio_msg: str) -> bool:
+    def send_radio_msg(self, hex_radio_msg: str):
         deadline = Deadline(SEND_RADIO_MSG_TIMEOUT)
         request = Message(
             "s", base64.b64encode(bytearray.fromhex(hex_radio_msg)).decode("utf-8")
         )
         while not deadline.is_expired():
-            (duty_cycle, status_code, free_slots) = self.__cmd_send_radio_msg(request, deadline)
-            return duty_cycle, status_code, free_slots
-        return False
+            result = self.__cmd_send_radio_msg(request, deadline)
+            if result:
+                return result
+        return None
 
     def send_raw_msg(self, cmd: str, arg: str = "") -> Message:
         deadline = Deadline(SEND_RADIO_MSG_TIMEOUT)
@@ -96,9 +97,12 @@ class Commander(object):
             if status_code == "0":
                 logger.debug(
                     "Radio message %s was sent [DutyCycle:%s, StatusCode:%s, FreeSlots:%s]"
-                    % (request, duty_cycle, status_code, free_slots)
+                    % (request, int(duty_cycle, 16), status_code, int(free_slots, 16))
                 )
                 return int(duty_cycle, 16), status_code, int(free_slots, 16)
+            else:
+                logger.warning("Radio message %s was discarded [DutyCycle:%s, StatusCode:%s, FreeSlots:%s]"
+                % (request, int(duty_cycle, 16), status_code, int(free_slots, 16)))
             if int(duty_cycle, 16) == 100 and int(free_slots, 16) == 0:
                 sleep(deadline.remaining(upper_bound=10.0))
         except Exception as ex:
