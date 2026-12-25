@@ -103,6 +103,7 @@ class MaxCoordinator(DataUpdateCoordinator[MaxData]):
             name=DOMAIN,
             update_interval=timedelta(seconds=SCAN_INTERVAL_SECONDS),
         )
+        self.cube_device_id: str | None = None
         self.cube = MaxCube(entry.data[CONF_HOST], entry.data[CONF_PORT], now=now)
         self._remove_listener = self.cube.add_listener(self._on_cube_push)
         opts = entry.options

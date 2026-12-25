@@ -66,7 +66,7 @@ class _MaxClimateBase(MaxEntity, ClimateEntity):
     _attr_translation_key = "thermostat"
     _attr_hvac_modes = [HVACMode.OFF, HVACMode.AUTO, HVACMode.HEAT]
     _attr_preset_modes = PRESETS
-    _attr_temperature_unit = UnitOfTemperature.CELSIUS
+    _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_target_temperature_step = 0.5
     _attr_supported_features = (
         ClimateEntityFeature.TARGET_TEMPERATURE
@@ -99,7 +99,7 @@ class _MaxClimateBase(MaxEntity, ClimateEntity):
         return HVACMode.HEAT
 
     @property
-    def target_temperature(self) -> float | None:
+    def native_target_temperature(self) -> float | None:
         temp = self._device.target_temperature
         if temp is None or not self.min_temp <= temp <= self.max_temp:
             return None
@@ -199,7 +199,7 @@ class MaxDeviceClimate(_MaxClimateBase):
     """A radiator or wall thermostat."""
 
     @property
-    def current_temperature(self) -> float | None:
+    def native_current_temperature(self) -> float | None:
         return self._device.actual_temperature
 
     @property

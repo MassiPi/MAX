@@ -72,6 +72,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: MaxConfigEntry) -> bool:
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
 
     _async_remove_room_devices(hass, entry)
+    # Register the Cube first: its registry id is needed as via_device_id
+    # by every other device (via_device by identifier is deprecated).
+    cube = coordinator.cube
+    coordinator.cube_device_id = dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, cube.serial)},
+        serial_number=cube.serial,
+        name=cube.name,
+        manufacturer="eQ-3",
+        model=cube.model,
+        sw_version=cube.firmware_version,
+    ).id
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
     return True

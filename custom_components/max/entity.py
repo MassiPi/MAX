@@ -19,7 +19,18 @@ class MaxEntity(CoordinatorEntity[MaxCoordinator]):
         super().__init__(coordinator)
         self._device = device
         cube = coordinator.cube
-        info = DeviceInfo(
+        extra: dict = {}
+        if device.is_cube():
+            extra["sw_version"] = cube.firmware_version
+        else:
+            # The Cube device is registered in async_setup_entry before the
+            # platforms, so its registry id is always available here.
+            extra["via_device_id"] = coordinator.cube_device_id
+            room = cube.room_by_id(device.room_id) if device.room_id is not None else None
+            if room is not None:
+                extra["suggested_area"] = room.name
+        # All fields passed to the constructor: setting keys afterwards is deprecated.
+        self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, device.serial)},
             serial_number=device.serial,
             name=device.name,
@@ -27,14 +38,5 @@ class MaxEntity(CoordinatorEntity[MaxCoordinator]):
             # Bug fix: the model was hard coded per platform, so the last platform
             # loaded overwrote it (e.g. a wall thermostat shown as "Radiator").
             model=device.model,
+            **extra,
         )
-        if device.is_cube():
-            info["sw_version"] = cube.firmware_version
-        else:
-            # via_device by identifier: no need to look up the registry id, which
-            # was still None on the very first setup.
-            info["via_device"] = (DOMAIN, cube.serial)
-            room = cube.room_by_id(device.room_id) if device.room_id is not None else None
-            if room is not None:
-                info["suggested_area"] = room.name
-        self._attr_device_info = info
