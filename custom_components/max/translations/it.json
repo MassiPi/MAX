@@ -233,18 +233,119 @@
           "description": "Argomento facoltativo."
         }
       }
+    },
+    "backup_metadata": {
+      "name": "Backup metadati",
+      "description": "Salva e restituisce il blocco metadati del Cube (stanze, nomi, appartenenze).",
+      "fields": {
+        "entry_id": {
+          "name": "Cube",
+          "description": "Serve solo con più Cube."
+        }
+      }
     }
   },
   "options": {
     "step": {
       "init": {
+        "title": "ELV MAX! – Configura",
+        "description": "Opzioni di connessione e gestione di stanze e dispositivi. Prima di ogni modifica viene salvato un backup dei metadati del Cube.",
+        "menu_options": {
+          "connection": "Opzioni di connessione",
+          "pair": "Aggiungi un dispositivo (accoppiamento)",
+          "move": "Sposta un dispositivo in un'altra stanza",
+          "rename_device": "Rinomina un dispositivo",
+          "remove": "Rimuovi un dispositivo",
+          "add_room": "Crea una stanza",
+          "rename_room": "Rinomina una stanza",
+          "remove_room": "Elimina una stanza vuota",
+          "restore": "Ripristina un backup dei metadati"
+        }
+      },
+      "connection": {
         "title": "Opzioni di connessione",
         "data": {
           "scan_interval": "Intervallo di aggiornamento (s)",
           "confirm_timeout": "Attesa massima conferma dai dispositivi (s)",
           "queue_max_wait": "Attesa massima in coda radio con duty cycle pieno (min)"
         }
+      },
+      "pair": {
+        "title": "Aggiungi un dispositivo",
+        "data": {
+          "room": "Stanza",
+          "name": "Nome"
+        },
+        "description": "Scegli stanza e nome, poi premi Invia: il Cube resta in attesa 60 secondi. Metti subito il dispositivo in modalità accoppiamento (valvola: tieni premuto BOOST; termostato a muro: tieni premuto OK/BOOST; contatto finestra: premi il tasto) — vedi il manuale del dispositivo."
+      },
+      "move": {
+        "title": "Sposta un dispositivo",
+        "data": {
+          "device": "Dispositivo",
+          "room": "Nuova stanza"
+        },
+        "description": "Il dispositivo viene scollegato dalla sua stanza e collegato alla nuova (più messaggi radio: da qualche secondo a qualche minuto)."
+      },
+      "remove": {
+        "title": "Rimuovi un dispositivo",
+        "data": {
+          "device": "Dispositivo",
+          "force": "Forza (salta i passi radio)"
+        },
+        "description": "Il dispositivo viene scollegato dalla stanza e cancellato dal Cube. Usa Forza solo se il dispositivo è guasto o irraggiungibile: i suoi collegamenti negli altri dispositivi resteranno."
+      },
+      "rename_device": {
+        "title": "Rinomina un dispositivo",
+        "data": {
+          "device": "Dispositivo",
+          "name": "Nuovo nome"
+        },
+        "description": "{error}"
+      },
+      "add_room": {
+        "title": "Crea una stanza",
+        "data": {
+          "name": "Nome"
+        },
+        "description": "{error}"
+      },
+      "rename_room": {
+        "title": "Rinomina una stanza",
+        "data": {
+          "room": "Stanza",
+          "name": "Nuovo nome"
+        },
+        "description": "{error}"
+      },
+      "remove_room": {
+        "title": "Elimina una stanza",
+        "data": {
+          "room": "Stanza"
+        },
+        "description": "Si possono eliminare solo stanze vuote. {error}"
+      },
+      "restore": {
+        "title": "Ripristina metadati",
+        "data": {
+          "backup": "Backup"
+        },
+        "description": "Riscrive un blocco metadati precedente (nomi, stanze, appartenenze). I collegamenti radio dei dispositivi NON vengono modificati. {error}"
       }
+    },
+    "progress": {
+      "pairing": "In attesa del nuovo dispositivo (fino a 60 s)... mettilo ora in modalità accoppiamento.",
+      "moving": "Spostamento in corso: risveglio della stanza e invio dei messaggi radio...",
+      "removing": "Rimozione in corso: risveglio della stanza e invio dei messaggi radio..."
+    },
+    "abort": {
+      "no_rooms": "Crea prima una stanza.",
+      "no_empty_rooms": "Non ci sono stanze vuote.",
+      "no_backups": "Nessun backup disponibile.",
+      "no_device_found": "Nessun dispositivo ha risposto entro 60 secondi. Controlla che sia in modalità accoppiamento e vicino al Cube, poi riprova.",
+      "operation_failed": "Operazione non riuscita: {error}"
+    },
+    "error": {
+      "operation_failed": "Operazione non riuscita: {error}"
     }
   }
 }

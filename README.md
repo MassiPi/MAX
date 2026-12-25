@@ -1,7 +1,7 @@
 # ELV / eQ-3 MAX! Cube for Home Assistant
 
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://hacs.xyz)
-![version](https://img.shields.io/badge/version-2.2.1-blue)
+![version](https://img.shields.io/badge/version-3.0.0-blue)
 
 Custom integration for the **eQ-3 / ELV MAX!** heating system, driven through the
 **MAX! Cube LAN Gateway**. Fully local, fully asynchronous, no cloud.
@@ -31,6 +31,7 @@ includes a Lovelace card to edit the weekly schedule graphically.
 * **Automatic discovery** of the Cube on the LAN (UDP broadcast). If the Cube gets a new IP from DHCP, the integration finds it again by serial number.
 * **Radio queue**: when the 1 % duty cycle is exhausted, commands wait in a queue (up to 10 minutes) instead of failing.
 * **Diagnostics** download from the device page.
+* **House management** (no eQ-3 software needed): add (pair), move, rename and remove devices; create, rename and delete rooms; automatic backup and restore of the Cube metadata.
 * **Lovelace cards**: `custom:max-schedule-card` and `custom:max-vacation-card` (registered automatically).
 * Rooms of the Cube are suggested as Home Assistant **areas**.
 
@@ -91,6 +92,35 @@ use **Reconfigure** on the integration card, or the *Find Cube on network* butto
 | Polling interval | 30 s | Full refresh. Changes are pushed anyway as soon as the Cube reports them |
 | Max wait for device confirmation | 15 s | After a command, how long to keep checking that the devices applied it |
 | Max wait in radio queue | 10 min | When the duty cycle is full, how long a command may wait before it is dropped (0 = fail immediately) |
+
+### House management
+
+*Settings → Devices & services → ELV MAX! → **Configure*** opens a menu:
+
+| Entry | What it does |
+|---|---|
+| Connection options | The options above |
+| Add a device (pairing) | Choose room and name, press *Submit*, then put the device in pairing mode within 60 s. The integration links it to the other devices of the room, sets its room group, copies the room temperatures and weekly programme, and updates the Cube |
+| Move a device | Unlinks it from its room and links it to the new one |
+| Rename a device / a room | Names are stored in the Cube (max 32 bytes; room names must be unique) |
+| Create a room / Delete an empty room | Up to 20 rooms |
+| Remove a device | Unlinks it and deletes it from the Cube. *Force* skips the radio part (device broken or gone) |
+| Restore a metadata backup | Writes back names, rooms and membership as they were before an operation |
+
+How it works: like the original eQ-3 software, every operation first **wakes up
+the devices of the room**, then sends the radio messages that create or remove the
+direct links between the devices and the room group, and finally writes the
+**metadata block** of the Cube as a whole. A backup of the metadata is stored in
+Home Assistant before every change (last 20 kept, also via `max.backup_metadata`).
+
+While waiting (pairing, radio messages) the dialog shows Home Assistant's standard
+progress spinner. If a radio message fails half way (duty cycle, device out of range),
+the operation stops and the error lists what was done and what was not: retry, or
+restore the backup.
+
+⚠️ These operations change the configuration of your heating system. Keep the
+devices close to the Cube while pairing, and avoid doing many operations in a row
+(each one uses radio airtime: watch the *Duty cycle* sensor).
 
 ### The Cube device
 
@@ -298,6 +328,7 @@ custom_components/max/
     ├── cube.py          state model, parsers, commands with confirmation
     ├── protocol.py      pure encode/decode helpers
     ├── discovery.py     UDP discovery of the Cube
+    ├── topology.py      metadata codec + radio plans for rooms and devices
     └── device.py thermostat.py wallthermostat.py windowshutter.py room.py
 ```
 
@@ -330,7 +361,7 @@ no Home Assistant needed. GitHub Actions also runs `hassfest` and the HACS valid
 
 ## Changelog
 
-### 2.2.1 – 2026-12-18
+### 3.0.0 – 2026-12-18
 **Card fixes**
 * Schedule card: when the thermostats of a room have different programmes, the
   *Align the room* button writes the programme shown to every thermostat of the
@@ -369,8 +400,23 @@ no Home Assistant needed. GitHub Actions also runs `hassfest` and the HACS valid
   (or a radiator thermostat) of the room instead; `whole_room: true` of
   `max.set_program` remains.
 
-**Fixes**
-* Metadata split in several `M:` lines (large houses) was not supported.
+**House management** – replaces the eQ-3 desktop software for the setup of the system.
+* New `maxcube.topology` module: metadata block encoder/decoder (rooms, names,
+  membership, master device) and planner of the radio messages (direct links
+  0x20/0x21, room group 0x22/0x23) for adding a device to a room or removing it.
+* Cube client: room wake-up (`z:`), metadata write (`m:`, split in blocks),
+  pairing (`n:` / `N:`, cancellable with `x:`), deletion (`t:`), acknowledge handling (`A:`).
+* Operations: create / rename / delete rooms, rename devices, pair a device into
+  a room (with copy of the room temperatures and weekly programme), move a device,
+  remove a device (normal or forced). Multi-step operations stop at the first
+  failure and report what was done and what was not.
+* "Configure" dialog turned into a menu (connection options + house management),
+  with Home Assistant progress steps while the Cube waits.
+* Automatic metadata backup before every change (20 kept), restore from the
+  dialog, new `max.backup_metadata` action.
+* Fix: metadata split in several `M:` lines (large houses) was not supported.
+* Tests for the metadata codec and the radio plans.
+
 
 ### 2.2.0 – 2026-12-18
 **New**

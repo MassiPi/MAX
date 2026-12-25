@@ -233,18 +233,119 @@
           "description": "Optional argument."
         }
       }
+    },
+    "backup_metadata": {
+      "name": "Backup metadata",
+      "description": "Store and return the Cube metadata block (rooms, names, membership).",
+      "fields": {
+        "entry_id": {
+          "name": "Cube",
+          "description": "Only needed with several Cubes."
+        }
+      }
     }
   },
   "options": {
     "step": {
       "init": {
+        "title": "ELV MAX! – Configure",
+        "description": "Connection options and management of rooms and devices. A backup of the Cube metadata is stored before every change.",
+        "menu_options": {
+          "connection": "Connection options",
+          "pair": "Add a device (pairing)",
+          "move": "Move a device to another room",
+          "rename_device": "Rename a device",
+          "remove": "Remove a device",
+          "add_room": "Create a room",
+          "rename_room": "Rename a room",
+          "remove_room": "Delete an empty room",
+          "restore": "Restore a metadata backup"
+        }
+      },
+      "connection": {
         "title": "Connection options",
         "data": {
           "scan_interval": "Polling interval (s)",
           "confirm_timeout": "Max wait for device confirmation (s)",
           "queue_max_wait": "Max wait in radio queue when duty cycle is full (min)"
         }
+      },
+      "pair": {
+        "title": "Add a device",
+        "data": {
+          "room": "Room",
+          "name": "Name"
+        },
+        "description": "Choose the room and the name, then press Submit: the Cube waits 60 seconds. Put the device in pairing mode now (radiator thermostat: hold BOOST; wall thermostat: hold OK/BOOST; window contact: press the button) — see the device manual."
+      },
+      "move": {
+        "title": "Move a device",
+        "data": {
+          "device": "Device",
+          "room": "New room"
+        },
+        "description": "The device is unlinked from its room and linked to the new one (several radio messages; a few seconds to minutes)."
+      },
+      "remove": {
+        "title": "Remove a device",
+        "data": {
+          "device": "Device",
+          "force": "Force (skip radio steps)"
+        },
+        "description": "The device is unlinked from its room and deleted from the Cube. Use Force only if the device is broken or unreachable: its links in the other devices will stay."
+      },
+      "rename_device": {
+        "title": "Rename a device",
+        "data": {
+          "device": "Device",
+          "name": "New name"
+        },
+        "description": "{error}"
+      },
+      "add_room": {
+        "title": "Create a room",
+        "data": {
+          "name": "Name"
+        },
+        "description": "{error}"
+      },
+      "rename_room": {
+        "title": "Rename a room",
+        "data": {
+          "room": "Room",
+          "name": "New name"
+        },
+        "description": "{error}"
+      },
+      "remove_room": {
+        "title": "Delete a room",
+        "data": {
+          "room": "Room"
+        },
+        "description": "Only empty rooms can be deleted. {error}"
+      },
+      "restore": {
+        "title": "Restore metadata",
+        "data": {
+          "backup": "Backup"
+        },
+        "description": "Writes back a previous metadata block (names, rooms, membership). Radio links of the devices are NOT changed. {error}"
       }
+    },
+    "progress": {
+      "pairing": "Waiting for the new device (up to 60 s)... put it in pairing mode now.",
+      "moving": "Moving the device: waking up the room and sending the radio messages...",
+      "removing": "Removing the device: waking up the room and sending the radio messages..."
+    },
+    "abort": {
+      "no_rooms": "Create a room first.",
+      "no_empty_rooms": "There are no empty rooms.",
+      "no_backups": "No backup yet.",
+      "no_device_found": "No device answered within 60 seconds. Check the device is in pairing mode and close to the Cube, then retry.",
+      "operation_failed": "Operation failed: {error}"
+    },
+    "error": {
+      "operation_failed": "Operation failed: {error}"
     }
   }
 }

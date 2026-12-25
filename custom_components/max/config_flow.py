@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import voluptuous as vol
 
 from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.core import callback
+from homeassistant.exceptions import HomeAssistantError
 
 from .const import (
     CONF_CONFIRM_TIMEOUT,
@@ -112,15 +114,57 @@ class MaxConfigFlow(ConfigFlow, domain=DOMAIN):
         return self.async_show_form(step_id="reconfigure", data_schema=_schema(entry.data))
 
 
-class MaxOptionsFlow(OptionsFlow):
-    """Connection behaviour (Configure button of the integration)."""
+MANAGEABLE_TYPES = {1: "Radiator thermostat", 2: "Radiator thermostat+", 3: "Wall thermostat", 4: "Window contact"}
 
+
+class MaxOptionsFlow(OptionsFlow):
+    """Integration "Configure": connection options and house management.
+
+    Long operations (pairing, moving devices) use the standard Home Assistant
+    progress step: the dialog shows a spinner while the task runs and moves on
+    when it ends.
+    """
+
+    def __init__(self) -> None:
+        self._task: asyncio.Task | None = None
+        self._result: Any = None
+        self._error: str | None = None
+        self._pair: dict[str, Any] = {}
+
+    @property
+    def _coordinator(self):
+        return self.config_entry.runtime_data
+
+    @property
+    def _cube(self):
+        return self._coordinator.cube
+
+    def _rooms(self) -> dict[str, str]:
+        return {str(r.id): r.name for r in self._cube.rooms}
+
+    def _devices(self, types=MANAGEABLE_TYPES) -> dict[str, str]:
+        rooms = {r.id: r.name for r in self._cube.rooms}
+        return {
+            d.rf_address: f"{d.name} · {rooms.get(d.room_id, '—')} ({d.serial})"
+            for d in self._cube.devices
+            if d.type in types
+        }
+
+    # ------------------------------------------------------------------ menu
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        return self.async_show_menu(
+            step_id="init",
+            menu_options=["connection", "pair", "move", "rename_device", "remove", "add_room",
+                          "rename_room", "remove_room", "restore"],
+        )
+
+    # ----------------------------------------------------------- connection
+    async def async_step_connection(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:
             return self.async_create_entry(data=user_input)
         o = self.config_entry.options
         return self.async_show_form(
-            step_id="init",
+            step_id="connection",
             data_schema=vol.Schema(
                 {
                     vol.Required(CONF_SCAN_INTERVAL, default=o.get(CONF_SCAN_INTERVAL, SCAN_INTERVAL_SECONDS)):
@@ -131,4 +175,163 @@ class MaxOptionsFlow(OptionsFlow):
                         vol.All(vol.Coerce(int), vol.Range(min=0, max=60)),
                 }
             ),
+        )
+
+    # -------------------------------------------------------------- helpers
+    def _done(self) -> ConfigFlowResult:
+        # Keep the connection options; the coordinator reloads the entry.
+        return self.async_create_entry(data=dict(self.config_entry.options))
+
+    async def _run(self, reason: str, factory) -> str | None:
+        """Run a short house operation; return an error message or None."""
+        try:
+            self._result = await self._coordinator.async_house(reason, factory)
+        except HomeAssistantError as err:
+            return str(err)
+        return None
+
+    def _progress(self, step_id: str, progress_action: str, reason: str, factory) -> ConfigFlowResult:
+        if self._task is None:
+            async def _job():
+                self._error = await self._run(reason, factory)
+            self._task = self.hass.async_create_task(_job())
+        if not self._task.done():
+            return self.async_show_progress(
+                step_id=step_id, progress_action=progress_action, progress_task=self._task
+            )
+        self._task = None
+        return self.async_show_progress_done(next_step_id=f"{step_id}_done")
+
+    # ----------------------------------------------------------------- pair
+    async def async_step_pair(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        if not self._rooms():
+            return self.async_abort(reason="no_rooms")
+        if user_input is not None:
+            self._pair = {"room": int(user_input["room"]), "name": user_input["name"]}
+            return await self.async_step_pair_wait()
+        return self.async_show_form(
+            step_id="pair",
+            data_schema=vol.Schema(
+                {vol.Required("room"): vol.In(self._rooms()), vol.Required("name"): str}
+            ),
+        )
+
+    async def async_step_pair_wait(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        p = self._pair
+        return self._progress(
+            "pair_wait", "pairing", f"pair {p['name']}",
+            lambda: self._cube.pair_device(p["room"], p["name"], 60),
+        )
+
+    async def async_step_pair_wait_done(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        if self._error:
+            return self.async_abort(reason="operation_failed", description_placeholders={"error": self._error})
+        if self._result is None:
+            return self.async_abort(reason="no_device_found")
+        return self._done()
+
+    # ----------------------------------------------------------------- move
+    async def async_step_move(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        if user_input is not None:
+            self._pair = {"rf": user_input["device"], "room": int(user_input["room"])}
+            return await self.async_step_move_wait()
+        return self.async_show_form(
+            step_id="move",
+            data_schema=vol.Schema(
+                {vol.Required("device"): vol.In(self._devices()), vol.Required("room"): vol.In(self._rooms())}
+            ),
+        )
+
+    async def async_step_move_wait(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        p = self._pair
+        return self._progress(
+            "move_wait", "moving", f"move {p['rf']}",
+            lambda: self._cube.move_device(p["rf"], p["room"]),
+        )
+
+    async def async_step_move_wait_done(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        if self._error:
+            return self.async_abort(reason="operation_failed", description_placeholders={"error": self._error})
+        return self._done()
+
+    # --------------------------------------------------------------- remove
+    async def async_step_remove(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        if user_input is not None:
+            self._pair = {"rf": user_input["device"], "force": user_input["force"]}
+            return await self.async_step_remove_wait()
+        return self.async_show_form(
+            step_id="remove",
+            data_schema=vol.Schema(
+                {vol.Required("device"): vol.In(self._devices()), vol.Required("force", default=False): bool}
+            ),
+        )
+
+    async def async_step_remove_wait(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        p = self._pair
+        return self._progress(
+            "remove_wait", "removing", f"remove {p['rf']}",
+            lambda: self._cube.remove_device(p["rf"], force=p["force"]),
+        )
+
+    async def async_step_remove_wait_done(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        if self._error:
+            return self.async_abort(reason="operation_failed", description_placeholders={"error": self._error})
+        return self._done()
+
+    # ------------------------------------------------------------ names etc.
+    async def _simple(self, step_id: str, schema: vol.Schema, reason: str, factory_of, user_input):
+        errors: dict[str, str] = {}
+        placeholders: dict[str, str] = {}
+        if user_input is not None:
+            err = await self._run(reason, lambda: factory_of(user_input))
+            if err is None:
+                return self._done()
+            errors["base"] = "operation_failed"
+            placeholders["error"] = err
+        return self.async_show_form(
+            step_id=step_id, data_schema=schema, errors=errors, description_placeholders=placeholders or {"error": ""}
+        )
+
+    async def async_step_rename_device(self, user_input=None) -> ConfigFlowResult:
+        return await self._simple(
+            "rename_device",
+            vol.Schema({vol.Required("device"): vol.In(self._devices()), vol.Required("name"): str}),
+            "rename device", lambda u: self._cube.rename_device(u["device"], u["name"]), user_input,
+        )
+
+    async def async_step_add_room(self, user_input=None) -> ConfigFlowResult:
+        return await self._simple(
+            "add_room", vol.Schema({vol.Required("name"): str}),
+            "add room", lambda u: self._cube.add_room(u["name"]), user_input,
+        )
+
+    async def async_step_rename_room(self, user_input=None) -> ConfigFlowResult:
+        if not self._rooms():
+            return self.async_abort(reason="no_rooms")
+        return await self._simple(
+            "rename_room",
+            vol.Schema({vol.Required("room"): vol.In(self._rooms()), vol.Required("name"): str}),
+            "rename room", lambda u: self._cube.rename_room(int(u["room"]), u["name"]), user_input,
+        )
+
+    async def async_step_remove_room(self, user_input=None) -> ConfigFlowResult:
+        empty = {k: v for k, v in self._rooms().items() if not self._cube.devices_by_room(int(k))}
+        if not empty:
+            return self.async_abort(reason="no_empty_rooms")
+        return await self._simple(
+            "remove_room", vol.Schema({vol.Required("room"): vol.In(empty)}),
+            "remove room", lambda u: self._cube.remove_room(int(u["room"])), user_input,
+        )
+
+    # -------------------------------------------------------------- restore
+    async def async_step_restore(self, user_input=None) -> ConfigFlowResult:
+        backups = await self._coordinator.async_list_backups()
+        if not backups:
+            return self.async_abort(reason="no_backups")
+        options = {str(i): f"{b['time']} – before: {b['reason']}" for i, b in reversed(list(enumerate(backups)))}
+        return await self._simple(
+            "restore", vol.Schema({vol.Required("backup"): vol.In(options)}),
+            "restore backup",
+            lambda u: self._cube.restore_metadata(backups[int(u["backup"])]["metadata"]),
+            user_input,
         )

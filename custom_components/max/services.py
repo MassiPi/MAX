@@ -231,6 +231,24 @@ def _get_coordinator(hass: HomeAssistant, entry_id: str | None):
     return entries[0].runtime_data
 
 
+BACKUP_SCHEMA = vol.Schema({vol.Optional("entry_id"): cv.string})
+
+
+async def _backup_metadata(call: ServiceCall) -> ServiceResponse:
+    """Return (and store) the current metadata block of the Cube."""
+    coordinator = _get_coordinator(call.hass, call.data.get("entry_id"))
+    await coordinator._async_backup("manual backup")
+    cube = coordinator.cube
+    return {
+        "metadata": cube.metadata_raw,
+        "rooms": [{"id": r.id, "name": r.name} for r in cube.rooms],
+        "devices": [
+            {"rf_address": d.rf_address, "serial": d.serial, "name": d.name, "room_id": d.room_id}
+            for d in cube.devices
+        ],
+    }
+
+
 async def _cube_send_command(call: ServiceCall) -> ServiceResponse:
     coordinator = _get_coordinator(call.hass, call.data.get("entry_id"))
     try:
@@ -247,6 +265,10 @@ def async_setup_services(hass: HomeAssistant) -> None:
         supports_response=SupportsResponse.ONLY,
     )
     hass.services.async_register(DOMAIN, "set_program", _set_program, schema=SET_SCHEMA)
+    hass.services.async_register(
+        DOMAIN, "backup_metadata", _backup_metadata, schema=BACKUP_SCHEMA,
+        supports_response=SupportsResponse.ONLY,
+    )
     hass.services.async_register(DOMAIN, "set_vacation", _set_vacation, schema=VACATION_SCHEMA)
     hass.services.async_register(
         DOMAIN, "cube_send_command", _cube_send_command, schema=SEND_SCHEMA,

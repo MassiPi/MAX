@@ -22,7 +22,7 @@ from .services import async_setup_services
 
 _LOGGER = logging.getLogger(__name__)
 
-CARD_VERSION = "2.2.1-3"
+CARD_VERSION = "3.0.0-3"
 CARDS = ("max-schedule-card.js", "max-vacation-card.js")
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)

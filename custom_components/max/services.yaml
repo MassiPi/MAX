@@ -60,3 +60,9 @@ cube_send_command:
       selector:
         text:
 
+backup_metadata:
+  fields:
+    entry_id:
+      selector:
+        config_entry:
+          integration: max

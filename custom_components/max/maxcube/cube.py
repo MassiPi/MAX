@@ -17,6 +17,7 @@ Design
 from __future__ import annotations
 
 import asyncio
+import base64
 from collections.abc import Callable, Iterable
 from datetime import datetime
 import json
@@ -41,7 +42,10 @@ from .exceptions import (
     MaxCubeCommandError,
     MaxCubeConnectionError,
     MaxCubeDutyCycleError,
+    MaxCubeOperationError,
 )
+from . import topology as topo
+from .topology import Metadata, MetaDevice, RadioStep, TopologyError
 from .message import Message
 from .protocol import (
     PROTOCOL_DAYS,
@@ -131,8 +135,12 @@ class MaxCube(MaxDevice):
         self.pending_commands = 0
         self.duty_max_wait = DUTY_MAX_WAIT
         self.duty_wait_interval = DUTY_WAIT_INTERVAL
+        # Topology (metadata) state
+        self.metadata: Metadata | None = None
         self.metadata_raw: str | None = None
         self._m_chunks: dict[int, str] = {}
+        self.inclusion_mode = False
+        self._topology_lock = asyncio.Lock()
 
         # "Virtual" whole-house thermostat state used by the Cube climate entity.
         self.mode: int = MAX_DEVICE_MODE_AUTOMATIC
@@ -319,6 +327,10 @@ class MaxCube(MaxDevice):
         if not raw:
             return
         self.metadata_raw = raw
+        try:
+            self.metadata = topo.decode_metadata(raw)
+        except Exception:  # keep the legacy parser below as the source of truth
+            _LOGGER.exception("Cannot decode metadata block")
         self._parse_m_payload(raw)
 
     def _parse_m_payload(self, raw: str) -> None:
@@ -842,7 +854,248 @@ class MaxCube(MaxDevice):
                 await self.set_programme(device, day, metadata)
 
 
+    # ============================================================== topology
+    # LAN commands of the eQ-3 software that manage the house. Each operation:
+    #   wake the room -> radio steps (links / group) -> LAN step (t:) -> m:
+    # The metadata block is always written LAST and as a whole.
+
+    async def _ack(self, msg: Message, timeout: float = REPLY_TIMEOUT) -> None:
+        if self.inclusion_mode:
+            raise TopologyError("The Cube is waiting for a new device (pairing mode)")
+        for attempt in (1, 2):
+            if not self._conn.connected:
+                await self.connect()
+            try:
+                await self._conn.request(msg, "A", timeout)
+                return
+            except MaxCubeConnectionError:
+                await self._conn.close()
+                if attempt == 2:
+                    raise
+
+    async def wake_room(self, room_id: int, minutes: int = 30) -> None:
+        """Ask every device of a room to stay awake (radio) before configuring it."""
+        await self._ack(Message("z", f"{to_hex(minutes)},G,{to_hex(room_id)}"))
+
+    async def wake_device(self, rf: str, minutes: int = 30) -> None:
+        await self._ack(Message("z", f"{to_hex(minutes)},D,{rf.upper()}"))
+
+    def _require_metadata(self) -> Metadata:
+        if self.metadata is None:
+            raise TopologyError("The Cube metadata has not been received yet")
+        return self.metadata
+
+    async def write_metadata(self, meta: Metadata) -> str:
+        """Send the whole metadata block (m:) and apply it locally.
+
+        Returns the base64 of the PREVIOUS block, so callers can keep a backup.
+        """
+        if len(meta.rooms) > topo.MAX_ROOMS or len(meta.devices) > topo.MAX_DEVICES:
+            raise TopologyError("Too many rooms or devices for the Cube")
+        previous = self.metadata_raw or ""
+        raw = topo.encode_metadata(meta)
+        lines = topo.metadata_lines(raw)
+        # Like the eQ-3 software: all blocks back to back, ONE acknowledge at the end.
+        if not self._conn.connected:
+            await self.connect()
+        for line in lines[:-1]:
+            await self._conn.request(Message("m", line), None, REPLY_TIMEOUT)
+        await self._ack(Message("m", lines[-1]))
+        self.metadata_raw = raw
+        self.metadata = topo.decode_metadata(raw)
+        self._apply_metadata(self.metadata)
+        return previous
+
+    async def restore_metadata(self, raw: str) -> str:
+        return await self.write_metadata(topo.decode_metadata(raw))
+
+    def _apply_metadata(self, meta: Metadata) -> None:
+        """Bring rooms/devices in line with a metadata block written by us."""
+        self.rooms = [MaxRoom(r.id, r.name, r.master_rf) for r in meta.rooms]
+        keep = {d.rf for d in meta.devices}
+        self.devices = [d for d in self.devices if d.rf_address in keep]
+        for md in meta.devices:
+            dev = self.device_by_rf(md.rf)
+            if dev is None:
+                dev = _new_device(md.type)
+                if dev is None:
+                    continue
+                self.devices.append(dev)
+            dev.type, dev.rf_address, dev.serial = md.type, md.rf, md.serial
+            dev.name, dev.room_id = md.name, md.room_id
+        self._derive_cube_state()
+        self._notify()
+
+    async def _run_steps(self, title: str, steps: list[RadioStep], done: list[str]) -> None:
+        for i, step in enumerate(steps):
+            try:
+                await self._send_radio(step.payload)
+            except (MaxCubeCommandError, MaxCubeConnectionError) as err:
+                raise MaxCubeOperationError(
+                    f"{title}: '{step.description}' failed ({err})",
+                    done, step.description, [s.description for s in steps[i + 1 :]],
+                ) from err
+            done.append(step.description)
+
+    # ---- rooms and names (metadata only)
+    async def add_room(self, name: str) -> int:
+        async with self._topology_lock:
+            meta = self._require_metadata().copy()
+            room = meta.add_room(name)
+            await self.write_metadata(meta)
+            return room.id
+
+    async def rename_room(self, room_id: int, name: str) -> None:
+        async with self._topology_lock:
+            meta = self._require_metadata().copy()
+            meta.room(room_id).name = meta.check_name(name, room=True, ignore_id=room_id)
+            await self.write_metadata(meta)
+
+    async def remove_room(self, room_id: int) -> None:
+        async with self._topology_lock:
+            meta = self._require_metadata().copy()
+            meta.remove_room(room_id)
+            await self.write_metadata(meta)
+
+    async def rename_device(self, rf: str, name: str) -> None:
+        async with self._topology_lock:
+            meta = self._require_metadata().copy()
+            meta.device(rf).name = meta.check_name(name, room=False)
+            await self.write_metadata(meta)
+
+    # ---- pairing
+    async def wait_new_device(self, timeout: int = 60) -> MetaDevice | None:
+        """Pairing mode: return the device that announced itself, or None.
+
+        Cancelling the coroutine sends "x:" and leaves pairing mode.
+        """
+        if not self._conn.connected:
+            await self.connect()
+        self.inclusion_mode = True
+        try:
+            reply = await self._conn.request(Message("n", f"{timeout:04X}"), "N", timeout + 10)
+        except asyncio.CancelledError:
+            await self._cancel_inclusion()
+            raise
+        except MaxCubeConnectionError:
+            await self._cancel_inclusion()
+            return None
+        finally:
+            self.inclusion_mode = False
+        return _parse_new_device(reply.arg if reply else "")
+
+    async def _cancel_inclusion(self) -> None:
+        try:
+            await self._conn.send_now(Message("x"))
+        except MaxCubeConnectionError:
+            pass
+
+    async def pair_device(self, room_id: int, name: str, timeout: int = 60) -> MetaDevice | None:
+        """Pair a new device and put it in ``room_id``. None = nothing found."""
+        async with self._topology_lock:
+            meta = self._require_metadata().copy()
+            meta.room(room_id)
+            name = meta.check_name(name, room=False)
+            new = await self.wait_new_device(timeout)
+            if new is None:
+                return None
+            existing = next((d for d in meta.devices if d.rf == new.rf), None)
+            if existing is not None:
+                meta.devices.remove(existing)
+            new.name = name
+            meta.devices.append(new)
+            await self._associate(meta, new, room_id)
+            await self.write_metadata(meta)
+            await self._adopt_room_config(new.rf, room_id)
+            return new
+
+    # ---- moving and removing
+    async def move_device(self, rf: str, room_id: int) -> None:
+        async with self._topology_lock:
+            meta = self._require_metadata().copy()
+            dev = meta.device(rf)
+            meta.room(room_id)
+            if dev.room_id == room_id:
+                return
+            done: list[str] = []
+            if dev.room_id:
+                await self.wake_room(dev.room_id)
+                await self._run_steps("Move", topo.plan_disassociate(meta, dev), done)
+                meta.set_device_room(dev, 0)
+            await self._associate(meta, dev, room_id, done)
+            await self.write_metadata(meta)
+            await self._adopt_room_config(rf, room_id)
+
+    async def remove_device(self, rf: str, *, force: bool = False) -> None:
+        """Unlink from its room, delete from the Cube (t:), update the metadata.
+
+        ``force`` skips the radio steps (device broken or out of range) and
+        deletes it from the Cube anyway.
+        """
+        async with self._topology_lock:
+            meta = self._require_metadata().copy()
+            dev = meta.device(rf)
+            done: list[str] = []
+            if dev.room_id and not force:
+                await self.wake_room(dev.room_id)
+                await self._run_steps("Remove", topo.plan_disassociate(meta, dev), done)
+            meta.set_device_room(dev, 0)
+            rf_b64 = base64.b64encode(bytes.fromhex(dev.rf)).decode("ascii")
+            await self._ack(Message("t", f"01,{'1' if force else '0'},{rf_b64}"))
+            meta.devices.remove(dev)
+            await self.write_metadata(meta)
+
+    async def _associate(self, meta: Metadata, dev: MetaDevice, room_id: int, done: list[str] | None = None) -> None:
+        done = [] if done is None else done
+        if meta.room_devices(room_id, exclude=dev.rf):
+            await self.wake_room(room_id)
+        await self._run_steps("Associate", topo.plan_associate(meta, dev, room_id), done)
+        meta.set_device_room(dev, room_id)
+
+    async def _adopt_room_config(self, rf: str, room_id: int) -> None:
+        """New member of a room: copy temperatures and programme from a peer."""
+        dev = self.device_by_rf(rf)
+        if dev is None or not (dev.is_thermostat() or dev.is_wallthermostat()):
+            return
+        peer = next(
+            (d for d in self.room_climate_devices(room_id) if d is not dev and d.comfort_temperature is not None),
+            None,
+        )
+        try:
+            await self.update_config(rf)
+        except MaxCubeConnectionError:
+            pass
+        if peer is None:
+            return
+        try:
+            values = {
+                "comfortTemp": peer.comfort_temperature, "ecoTemp": peer.eco_temperature,
+                "maxTemp": peer.max_temperature, "minTemp": peer.min_temperature,
+            }
+            if dev.is_thermostat():
+                values |= {
+                    "offsetTemp": dev.temperature_offset if dev.temperature_offset is not None else 0.0,
+                    "windowTemp": getattr(peer, "temperature_window_open", None) or 12.0,
+                    "windowDuration": getattr(peer, "window_open_duration", None) or 15,
+                }
+            await self.set_temp_config(dev, **values, confirm=False)
+            for day, points in (peer.programme or {}).items():
+                await self.set_programme(dev, day, points)
+        except Exception as err:  # best effort: the device works with defaults too
+            _LOGGER.warning("Could not copy the room configuration to %s: %s", dev.name, err)
+
+
 # ====================================================================== utils
+def _parse_new_device(payload: str) -> MetaDevice | None:
+    """N:<base64>  -> type (1), RF (3), serial (10, ISO-8859-1)."""
+    if not payload:
+        return None
+    data = b64decode(payload)
+    if len(data) < 14:
+        return None
+    serial = data[4:14].decode("latin-1")
+    return MetaDevice(data[0], data[1:4].hex().upper(), serial, serial)
+
 def _new_device(device_type: int) -> MaxDevice | None:
     if device_type in (MAX_THERMOSTAT, MAX_THERMOSTAT_PLUS):
         return MaxThermostat()

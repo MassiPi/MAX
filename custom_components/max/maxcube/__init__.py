@@ -13,6 +13,7 @@ from .exceptions import (
     MaxCubeError,
     MaxCubeOperationError,
 )
+from .topology import TopologyError
 
 __all__ = [
     "DiscoveredCube",
@@ -22,5 +23,6 @@ __all__ = [
     "MaxCubeDutyCycleError",
     "MaxCubeError",
     "MaxCubeOperationError",
+    "TopologyError",
     "async_discover",
 ]

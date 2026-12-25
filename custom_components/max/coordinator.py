@@ -11,7 +11,9 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 from homeassistant.util.dt import now
 
 from .const import (
@@ -34,6 +36,7 @@ from .maxcube.exceptions import (
     MaxCubeError,
     MaxCubeOperationError,
 )
+from .maxcube.topology import TopologyError
 from .maxcube.room import MaxRoom
 
 _LOGGER = logging.getLogger(__name__)
@@ -106,6 +109,7 @@ class MaxCoordinator(DataUpdateCoordinator[MaxData]):
         self.cube_device_id: str | None = None
         self.cube = MaxCube(entry.data[CONF_HOST], entry.data[CONF_PORT], now=now)
         self._remove_listener = self.cube.add_listener(self._on_cube_push)
+        self._backups: Store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.metadata_backups")
         opts = entry.options
         self.cube.duty_max_wait = opts.get(CONF_QUEUE_MAX_WAIT, DEFAULT_QUEUE_MAX_WAIT) * 60
         self.cube.confirm_timeout = opts.get(CONF_CONFIRM_TIMEOUT, DEFAULT_CONFIRM_TIMEOUT)
@@ -153,6 +157,49 @@ class MaxCoordinator(DataUpdateCoordinator[MaxData]):
         except MaxCubeError as err:
             raise HomeAssistantError(f"MAX! Cube unreachable: {err}") from err
         self.async_set_updated_data(self._snapshot())
+
+    # ---------------------------------------------------------- house management
+    BACKUPS_KEPT = 20
+
+    async def async_list_backups(self) -> list[dict]:
+        return (await self._backups.async_load()) or []
+
+    async def _async_backup(self, reason: str) -> None:
+        raw = self.cube.metadata_raw
+        if not raw:
+            return
+        backups = await self.async_list_backups()
+        if backups and backups[-1]["metadata"] == raw:
+            return
+        backups.append({"time": dt_util.now().isoformat(timespec="seconds"), "reason": reason, "metadata": raw})
+        await self._backups.async_save(backups[-self.BACKUPS_KEPT :])
+
+    async def async_house(self, reason: str, coro_factory) -> Any:
+        """Run one house operation: backup, execute, reload the entities.
+
+        ``coro_factory`` is a zero-argument callable returning the coroutine,
+        so nothing is sent before the backup is safely stored.
+        """
+        await self._async_backup(reason)
+        try:
+            result = await coro_factory()
+        except MaxCubeOperationError as err:
+            raise HomeAssistantError(
+                f"{err}. Already done: {', '.join(err.done) or 'nothing'}. "
+                f"Not done: {', '.join(err.remaining) or 'nothing'}. "
+                "Retry the operation, or restore the last metadata backup."
+            ) from err
+        except MaxCubeDutyCycleError as err:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="duty_cycle") from err
+        except (TopologyError, ValueError) as err:
+            raise HomeAssistantError(str(err)) from err
+        except MaxCubeError as err:
+            raise HomeAssistantError(f"MAX! Cube: {err}") from err
+        finally:
+            self.async_set_updated_data(self._snapshot())
+        # New / removed devices and rooms need new / removed entities.
+        self.hass.config_entries.async_schedule_reload(self.config_entry.entry_id)
+        return result
 
     async def async_close(self) -> None:
         self._remove_listener()
