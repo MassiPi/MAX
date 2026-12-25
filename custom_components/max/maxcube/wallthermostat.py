@@ -1,51 +1,31 @@
-from datetime import datetime
-from typing import Dict, List
+from .device import MODE_NAMES, MaxDevice, ProgrammableMixin
 
-from .device import MODE_NAMES, MaxDevice
 
-PROG_DAYS = [
-    "monday",
-    "tuesday",
-    "wednesday",
-    "thursday",
-    "friday",
-    "saturday",
-    "sunday",
-]
+class MaxWallThermostat(ProgrammableMixin, MaxDevice):
+    """Wall mounted thermostat."""
 
-class MaxWallThermostat(MaxDevice):
-    def __init__(self):
-        super(MaxWallThermostat, self).__init__()
-        self.comfort_temperature = None
-        self.eco_temperature = None
-        self.max_temperature = None
-        self.min_temperature = None
-        self.actual_temperature = None
-        self.target_temperature = None
-        self.mode = None
-        self.programme: Dict[str, List[Dict[str, int]]] = {}
-        
-    def __str__(self):
+    def __init__(self) -> None:
+        super().__init__()
+        self.comfort_temperature: float | None = None
+        self.eco_temperature: float | None = None
+        self.max_temperature: float | None = None
+        self.min_temperature: float | None = None
+        self.actual_temperature: float | None = None
+        self.target_temperature: float | None = None
+        # Not stored by the wall thermostat: copied from a radiator in the same room.
+        self.temperature_window_open: float | None = None
+        self.mode: int | None = None
+        self.panel_locked: int | None = None
+        self.vacation_until = None  # datetime (local) when in vacation mode
+        # Display shows the measured (True) or the target (False) temperature.
+        # Not reported by the Cube: last value written (restored by HA).
+        self.display_actual: bool | None = None
+        self.programme = {}
+
+    def __str__(self) -> str:
         return self.describe(
             "WALLTHERMO",
-            f"mode={MODE_NAMES.get(self.mode, str(self.mode))}",
+            f"mode={MODE_NAMES.get(self.mode, self.mode)}",
             f"actual={self.actual_temperature}",
             f"target={self.target_temperature}",
-            f"eco={self.eco_temperature}",
-            f"comfort={self.comfort_temperature}",
-            f"range=[{self.min_temperature},{self.max_temperature}]",
         )
-
-    def get_programmed_temp_at(self, dt: datetime):
-        """Retrieve the programmed temperature at the given instant."""
-        if ( dt is None ): dt = datetime.now()
-        weekday = PROG_DAYS[dt.weekday()]
-        time = f"{dt.hour:02}:{dt.minute:02}"
-        for point in self.programme.get(weekday, []):
-            if time < point["until"]:
-                return point["temp"]
-        return None
-
-    def get_current_temp_in_auto_mode(self):
-        """DEPRECATED: use get_programmed_temp_at instead."""
-        return self.get_programmed_temp_at(datetime.now())

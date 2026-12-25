@@ -2,15 +2,14 @@
  * max-schedule-card — visualizza e modifica il programma settimanale di un termostato.
  * Non tocca mai lo stato del climate: legge e scrive solo il programma tramite due azioni.
  *
- * Contratto con la tua integrazione (formato nativo MAX!: fasce con orario di fine e temperatura):
+ * Configurazione: non serve indicare nessuna entità, la card trova da sola i
+ * termostati dell'integrazione MAX! e li propone in una tendina.
  *
- *   <dominio>.get_program  { entity_id }  ->  risposta:
- *       { mon: [{ until: "06:00", temp: 17.0 }, { until: "08:00", temp: 21.0 }, { until: "24:00", temp: 17.0 }],
- *         tue: [...], wed: [...], thu: [...], fri: [...], sat: [...], sun: [...] }
- *       (anche annidata in "program" o sotto la chiave entity_id)
- *   <dominio>.set_program  { entity_id, program: { ...stessa struttura... } }
- *
- * Le azioni devono usare supports_response=SupportsResponse.ONLY (get) e accettare i dati (set).
+ *   type: custom:max-schedule-card
+ *   one_per_room: true    # opzionale (default true): una voce per stanza, cioè il
+ *                         # termostato a muro (o, se manca, il primo termostato del
+ *                         # radiatore). Il programma salvato va a tutta la stanza.
+ *                         # false = elenca tutti i termostati, raggruppati per stanza.
  *
  * Uso:
  *   - Con "Modifica" spento il grafico è di sola lettura (tocca una fascia per vederne i dettagli).
@@ -19,18 +18,7 @@
  *     (riportandolo indietro, la fascia torna). Tocca una fascia per cambiarne la temperatura,
  *     dividerla, eliminarla o regolare gli orari di 5 minuti alla volta.
  *     Una fascia selezionata si può anche trascinare su/giù per alzarne o abbassarne la temperatura.
- *
- * Config:
- *   type: custom:max-schedule-card
- *   entity: climate.soggiorno
- *   domain: my_max            # opzionale, default = piattaforma dell'entità
- *   get_service: get_program  # opzionale
- *   set_service: set_program  # opzionale
- *   min_temp: 5               # opzionale
- *   max_temp: 30              # opzionale
- *   max_slots: 13             # opzionale (fasce per giorno)
- *   name: Soggiorno           # opzionale
- *   editable: true            # opzionale (false = nessun toggle, solo lettura)
+ *   - L'ultima stanza/termostato scelta viene ricordata in questo browser.
  */
 
 const DAYS = [
@@ -39,7 +27,13 @@ const DAYS = [
 ];
 const DAY_END = 1440;
 const SNAP = 5; // minuti: risoluzione minima delle fasce
+const DOMAIN = "max";
+const MIN_TEMP = 4.5;   // valvola chiusa
+const MAX_TEMP = 30.5;  // valvola aperta
+const MAX_SLOTS = 7;    // fasce per giorno accettate dall'integrazione
+const STORE_KEY = "max-schedule-card:last";
 const clone = (o) => JSON.parse(JSON.stringify(o));
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const dayLabel = (k) => DAYS.find((d) => d[0] === k)[2];
 const fmtT = (t) => Number(t).toFixed(1).replace(/\.0$/, "");
 
@@ -62,6 +56,9 @@ class MaxScheduleCard extends HTMLElement {
     this._drag = null;
     this._status = { kind: "loading", msg: "Carico il programma…" };
     this._loadedFor = null;
+    this._entity = null;
+    this._target = null;
+    this._wholeRoom = false;
 
     const r = this.shadowRoot;
     r.addEventListener("click", (e) => this._onClick(e));
@@ -72,49 +69,164 @@ class MaxScheduleCard extends HTMLElement {
   }
 
   // Usata dal selettore delle card per l'anteprima: sceglie un termostato dell'integrazione max
-  static getStubConfig(hass) {
-    const ids = Object.keys((hass && hass.states) || {}).filter((e) => e.startsWith("climate."));
-    const isCube = (e) => /cube/i.test(`${e} ${(hass.states[e].attributes || {}).friendly_name || ""}`);
-    const own = ids.filter((e) => hass.entities && hass.entities[e] && hass.entities[e].platform === "max");
-    const pool = own.length ? own : ids;
-    return { entity: pool.find((e) => !isCube(e)) || pool[0] || "climate.example", max_slots: 7 };
-  }
+  static getStubConfig() { return {}; }
 
   setConfig(config) {
-    if (!config.entity) throw new Error("Specifica 'entity'");
-    this._config = {
-      editable: true, min_temp: 5, max_temp: 30, max_slots: 13,
-      get_service: "get_program", set_service: "set_program", ...config,
-    };
-    this._config.domain = config.domain || null;  // se assente, lo ricavo dal registro entità in _load()
+    this._config = { one_per_room: true, ...config };
+    this._entity = null;   // scelta dalla tendina (o l'ultima usata)
+    this._target = null;
+    this._wholeRoom = false;
     this._loadedFor = null;
     this._render();
   }
 
   set hass(hass) {
     this._hass = hass;
-    if (this._config && this._loadedFor !== this._config.entity) {
-      this._loadedFor = this._config.entity;
+    if (this._config && !this._entity) this._entity = this._initialEntity();
+    if (this._config && this._entity && this._loadedFor !== this._entity) {
+      this._loadedFor = this._entity;
       this._load();
     }
   }
 
+  connectedCallback() {
+    // ridisegna ogni minuto per far avanzare la linea "adesso"
+    this._tick = setInterval(() => { if (!this._drag) this._render(); }, 60000);
+  }
+
+  disconnectedCallback() {
+    clearInterval(this._tick);
+    window.removeEventListener("pointermove", this._move);
+    window.removeEventListener("pointerup", this._up);
+    window.removeEventListener("pointercancel", this._up);
+    this._drag = null;
+  }
+
   getCardSize() { return 7; }
 
-  _todayKey() { return DAYS[(new Date().getDay() + 6) % 7][0]; }
+  /* ------------------------------ stanze / selettore ------------------------------ */
+
+  _roomWrite() {
+    const t = this._target;
+    if (!t || (t.members || []).length < 2) return false;
+    return this._config.one_per_room !== false || this._wholeRoom;
+  }
+
+  // termostati MAX! (Cube escluso) con la loro area (= stanza del Cube)
+  _all() {
+    const h = this._hass;
+    if (!h) return [];
+    const ent = (e) => (h.entities && h.entities[e]) || {};
+    const dev = (e) => (h.devices && h.devices[ent(e).device_id]) || {};
+    const area = (e) => {
+      const id = ent(e).area_id || dev(e).area_id;
+      return (id && h.areas && h.areas[id] && h.areas[id].name) || "";
+    };
+    return Object.keys(h.states)
+      .filter((e) => e.startsWith("climate.") && ent(e).platform === DOMAIN)
+      .map((e) => ({ id: e, model: dev(e).model || "", group: area(e),
+        label: (h.states[e].attributes && h.states[e].attributes.friendly_name) || e }))
+      .filter((x) => x.model !== "MAX! Cube")
+      .sort((x, y) => x.group.localeCompare(y.group) || x.label.localeCompare(y.label));
+  }
+
+  // voci della tendina
+  _choices() {
+    const all = this._all();
+    if (this._config.one_per_room === false) return all;
+    const rank = (x) => (x.model === "MAX! Wall Thermostat" ? 0 : 1);
+    const out = [];
+    for (const x of all) {
+      if (!x.group) { out.push(x); continue; }            // senza area: resta come voce singola
+      const i = out.findIndex((y) => y.group === x.group);
+      if (i < 0) out.push(x);
+      else if (rank(x) < rank(out[i])) out[i] = x;
+    }
+    return out.map((x) => (x.group ? { ...x, label: x.group, group: "" } : x));
+  }
+
+  _initialEntity() {
+    const list = this._choices();
+    let last = null;
+    try { last = localStorage.getItem(STORE_KEY); } catch (e) { /* storage non disponibile */ }
+    const hit = list.find((x) => x.id === last);
+    return (hit || list[0] || {}).id || null;
+  }
+
+  _selectEntity(id) {
+    if (!id || id === this._entity) return;
+    if (this._dirty() && !confirm("Ci sono modifiche non salvate. Scartarle e cambiare termostato?")) {
+      this._render();
+      return;
+    }
+    this._entity = id;
+    try { localStorage.setItem(STORE_KEY, id); } catch (e) { /* storage non disponibile */ }
+    this._wholeRoom = false;
+    this._loadedFor = id;
+    this._load();
+  }
+
+  _selectorHtml() {
+    const list = this._choices();
+    if (list.length < 2) return "";
+    const groups = [];
+    for (const x of list) {
+      const g = groups.find((y) => y.name === x.group);
+      if (g) g.items.push(x); else groups.push({ name: x.group, items: [x] });
+    }
+    const opt = (x) => `<option value="${esc(x.id)}" ${x.id === this._entity ? "selected" : ""}>${esc(x.label)}</option>`;
+    const body = groups.map((g) => g.name
+      ? `<optgroup label="${esc(g.name)}">${g.items.map(opt).join("")}</optgroup>`
+      : g.items.map(opt).join("")).join("");
+    return `<select class="pick" data-act="pick" aria-label="${this._config.one_per_room === false ? "Termostato" : "Stanza"}">${body}</select>`;
+  }
+
+  _targetHtml() {
+    const t = this._target;
+    if (!t) return "";
+    const members = t.members || [];
+    const others = members.length - 1;
+    const differ = members.filter((m) => !m.same).map((m) => esc(m.name));
+    const room = t.room_name ? `<span class="badge">${esc(t.room_name)}</span>` : "";
+    const info = others > 0
+      ? (differ.length ? ` programmi diversi nella stanza (${differ.join(", ")})` : ` stesso programma su tutti i ${members.length} termostati della stanza`)
+      : "";
+    const perRoom = this._config.one_per_room !== false;
+    const whole = perRoom
+      ? (others > 0 ? `<div class="target">Il programma salvato va a tutti i ${members.length} termostati della stanza.</div>` : "")
+      : this._editing() && others > 0
+      ? `<label class="whole"><input type="checkbox" data-act="whole" ${this._wholeRoom ? "checked" : ""}> Salva su tutta la stanza (${members.length} termostati)</label>`
+      : "";
+    return `<div class="target">${room}${info}</div>${whole}`;
+  }
+
+
+  // data/ora nel fuso del server HA (non del browser)
+  _nowParts() {
+    const tz = this._hass && this._hass.config && this._hass.config.time_zone;
+    try {
+      const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+        .formatToParts(new Date()).map((x) => [x.type, x.value]));
+      return { day: p.weekday.slice(0, 3).toLowerCase(), min: Number(p.hour) * 60 + Number(p.minute) };
+    } catch (e) {
+      const d = new Date();
+      return { day: DAYS[(d.getDay() + 6) % 7][0], min: d.getHours() * 60 + d.getMinutes() };
+    }
+  }
+  _todayKey() { return this._nowParts().day; }
   _dirty() { return JSON.stringify(this._prog) !== JSON.stringify(this._orig); }
-  _editing() { return !!this._config && this._config.editable !== false && this._edit; }
+  // stanza con programmi diversi: salvare (anche senza modifiche) la allinea
+  _misaligned() {
+    const t = this._target;
+    return !!t && this._roomWrite() && (t.members || []).some((m) => !m.same);
+  }
+  _canSave() { return this._dirty() || this._misaligned(); }
+  _editing() { return !!this._config && this._edit; }
 
   /* ------------------------------ comunicazione ------------------------------ */
 
   async _call(service, data, withResponse = false) {
-    const res = await this._hass.connection.sendMessagePromise({
-      type: "call_service",
-      domain: this._domain,
-      service,
-      service_data: data,
-      return_response: withResponse,
-    });
+    const res = await this._hass.callService(DOMAIN, service, data, undefined, false, withResponse);
     return res && res.response !== undefined ? res.response : res;
   }
 
@@ -122,15 +234,7 @@ class MaxScheduleCard extends HTMLElement {
     this._status = { kind: "loading", msg: "Carico il programma…" };
     this._render();
     try {
-      this._domain = this._config.domain;
-      if (!this._domain) {
-        const reg = await this._hass.callWS({ type: "config/entity_registry/get", entity_id: this._config.entity });
-        this._domain = reg.platform;
-      }
-      let r = await this._call(this._config.get_service, { entity_id: this._config.entity }, true);
-      if (r && r[this._config.entity]) r = r[this._config.entity];
-      if (r && r.program) r = r.program;
-      this._prog = this._normalize(r);
+      this._prog = await this._fetch();
       this._orig = clone(this._prog);
       this._sel = null;
       this._copy = null;
@@ -142,8 +246,9 @@ class MaxScheduleCard extends HTMLElement {
   }
 
   async _fetch() {
-    let r = await this._call(this._config.get_service, { entity_id: this._config.entity }, true);
-    if (r && r[this._config.entity]) r = r[this._config.entity];
+    let r = await this._call("get_program", { entity_id: this._entity }, true);
+    if (r && r[this._entity]) r = r[this._entity];
+    this._target = (r && r.target) || null;
     if (r && r.program) r = r.program;
     return this._normalize(r);
   }
@@ -163,7 +268,7 @@ class MaxScheduleCard extends HTMLElement {
   }
 
   _validate() {
-    const { min_temp, max_temp, max_slots } = this._config;
+    const min_temp = MIN_TEMP, max_temp = MAX_TEMP, max_slots = MAX_SLOTS;
     for (const [k, , label] of DAYS) {
       const s = this._prog[k];
       if (s.length > max_slots) return `${label}: massimo ${max_slots} fasce`;
@@ -187,10 +292,12 @@ class MaxScheduleCard extends HTMLElement {
     };
     const sent = ser(this._prog);
     const program = JSON.parse(sent);
-    this._status = { kind: "loading", msg: "Scrivo sul dispositivo…" };
+    this._status = { kind: "loading", msg: this._roomWrite() ? "Scrivo su tutti i termostati della stanza…" : "Scrivo sul dispositivo…" };
     this._render();
     try {
-      await this._call(this._config.set_service, { entity_id: this._config.entity, program });
+      const data = { entity_id: this._entity, program };
+      if (this._roomWrite()) data.whole_room = true;
+      await this._call("set_program", data);
     } catch (e) {
       this._status = { kind: "error", msg: `Salvataggio fallito: ${e.message || e.code || e}` };
       return this._render();
@@ -199,7 +306,8 @@ class MaxScheduleCard extends HTMLElement {
       const fresh = await this._fetch();   // rilettura: l'update_config del backend è già stato fatto
       if (ser(fresh) === sent) {
         this._orig = clone(this._prog);
-        this._status = { kind: "ok", msg: "Salvato correttamente: la lettura dal Cube coincide" };
+        const n = this._roomWrite() ? (this._target.members || []).length : 1;
+        this._status = { kind: "ok", msg: n > 1 ? `Salvato su ${n} termostati della stanza: la lettura dal Cube coincide` : "Salvato correttamente: la lettura dal Cube coincide" };
       } else {
         this._orig = fresh;                // Salva resta attivo, l'editor resta com'è
         this._status = { kind: "error", msg: "Salvato, ma il Cube riporta un programma diverso: le tue modifiche restano qui. Aggiorna per vedere quello del Cube." };
@@ -308,6 +416,10 @@ class MaxScheduleCard extends HTMLElement {
   }
 
   _onChange(e) {
+    const pick = e.target.closest('[data-act="pick"]');
+    if (pick) return this._selectEntity(pick.value);
+    const whole = e.target.closest('[data-act="whole"]');
+    if (whole) { this._wholeRoom = whole.checked; return this._render(); }
     const el = e.target.closest("[data-act]");
     if (!el || el.dataset.act !== "tempinput" || !this._sel) return;
     const s = this._prog[this._sel.day][this._sel.i];
@@ -317,19 +429,21 @@ class MaxScheduleCard extends HTMLElement {
   }
 
   _clampTemp(t) {
-    const { min_temp, max_temp } = this._config;
+    const min_temp = MIN_TEMP, max_temp = MAX_TEMP;
     return Math.min(max_temp, Math.max(min_temp, Math.round(t * 2) / 2));
   }
 
   _onClick(e) {
     const el = e.target.closest("[data-act]");
-    if (!el || el.disabled || el.tagName === "INPUT") return;
+    if (!el || el.disabled || el.tagName === "INPUT" || el.tagName === "SELECT") return;
     const act = el.dataset.act;
     const sel = this._sel;
     const slots = sel && this._prog && this._prog[sel.day];
 
     switch (act) {
-      case "reload": return this._load();
+      case "reload":
+        if (this._dirty() && !confirm("Ci sono modifiche non salvate. Scartarle e rileggere dal Cube?")) return;
+        return this._load();
       case "save": return this._save();
       case "revert":
         this._prog = clone(this._orig);
@@ -404,7 +518,7 @@ class MaxScheduleCard extends HTMLElement {
   /* ------------------------------ rendering ------------------------------ */
 
   _color(t) {
-    const { min_temp, max_temp } = this._config;
+    const min_temp = MIN_TEMP, max_temp = MAX_TEMP;
     const f = Math.min(1, Math.max(0, (t - min_temp) / (max_temp - min_temp)));
     return `hsl(${Math.round(220 - f * 210)} 65% 52%)`;
   }
@@ -452,7 +566,7 @@ class MaxScheduleCard extends HTMLElement {
     }
     const s = slots[sel.i];
     const start = this._start(slots, sel.i);
-    const { min_temp, max_temp, max_slots } = this._config;
+    const min_temp = MIN_TEMP, max_temp = MAX_TEMP, max_slots = MAX_SLOTS;
     const info = `<div class="info"><b>${dayLabel(sel.day)}</b>
         <span class="range">${toStr(start)}–${toStr(s.until)}</span>
         <span class="tag" style="background:${this._color(s.temp)}">${fmtT(s.temp)} °C</span></div>`;
@@ -513,12 +627,11 @@ class MaxScheduleCard extends HTMLElement {
     if (!c) return;
     const loading = this._status.kind === "loading";
     const ready = this._prog && !loading;
-    const canEdit = c.editable !== false;
+    const canEdit = true;
     const edit = this._editing();
     const today = this._todayKey();
 
-    const nd = new Date();
-    const nowMin = nd.getHours() * 60 + nd.getMinutes();
+    const nowMin = this._nowParts().min;
     const nowPct = (nowMin / DAY_END) * 100;
     const ticks = [0, 3, 6, 9, 12, 15, 18, 21, 24].map((h) => {
       const tf = h === 0 ? "none" : h === 24 ? "translateX(-100%)" : "translateX(-50%)";
@@ -542,8 +655,10 @@ class MaxScheduleCard extends HTMLElement {
         ${this._copyBlock()}`
       : "";
 
-    const name = c.name || (this._hass && this._hass.states[c.entity] && this._hass.states[c.entity].attributes.friendly_name) || c.entity;
-    const showFoot = canEdit && this._prog && (edit || this._dirty());
+    const st = this._entity && this._hass && this._hass.states[this._entity];
+    const name = esc((c.one_per_room !== false && this._target && this._target.room_name)
+      || (st && st.attributes.friendly_name) || this._entity || "Programma settimanale");
+    const showFoot = canEdit && this._prog && (edit || this._canSave());
 
     root.innerHTML = `
       <style>
@@ -613,6 +728,12 @@ class MaxScheduleCard extends HTMLElement {
         .chip { border-radius:999px; min-width:3.2em; }
         .chip.on { background:var(--primary-color); color:var(--text-primary-color,#fff); border-color:transparent; }
 
+        .pick { font:inherit; font-size:.85rem; color:var(--primary-text-color); background:var(--secondary-background-color); border:1px solid var(--divider-color); border-radius:8px; padding:6px 8px; min-height:34px; max-width:14em; }
+        .target { font-size:.85rem; color:var(--secondary-text-color); margin:-6px 0 10px; display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+        .badge { font-size:.7rem; text-transform:uppercase; letter-spacing:.04em; padding:2px 7px; border-radius:6px; background:var(--primary-color); color:var(--text-primary-color,#fff); }
+        .badge.dev { background:var(--secondary-text-color); }
+        .warn { font-size:.85rem; margin:-4px 0 10px; padding:8px 10px; border-radius:8px; background:rgba(255,152,0,.15); color:var(--primary-text-color); }
+        .whole { display:flex; align-items:center; gap:6px; font-size:.85rem; color:var(--primary-text-color); margin:-4px 0 10px; cursor:pointer; }
         .foot { display:flex; align-items:center; gap:8px; margin-top:14px; flex-wrap:wrap; }
         .msg { font-size:.85rem; flex:1; min-width:8em; color:var(--secondary-text-color); }
         .msg.error { color:var(--error-color,#db4437); }
@@ -620,25 +741,28 @@ class MaxScheduleCard extends HTMLElement {
         @media (prefers-reduced-motion: reduce) { * { transition:none !important; } }
       </style>
       <ha-card>
-        <div class="head"><h2>${name}</h2>
+        <div class="head"><h2>${name}</h2>${this._selectorHtml()}
           ${canEdit ? `<button class="switch ${edit ? "on" : ""}" role="switch" aria-checked="${edit}" data-act="toggleedit" ${this._prog ? "" : "disabled"}><span class="knob"></span>Modifica</button>` : ""}
           <button data-act="reload" ${ready ? "" : "disabled"} title="Rileggi dal dispositivo">Aggiorna</button></div>
+        ${this._prog ? this._targetHtml() : ""}
         ${body}
         <div class="foot">
           <span class="msg ${this._status.kind === "error" ? "error" : ""}">${this._status.msg}</span>
           ${showFoot ? `
             <button data-act="revert" ${ready && this._dirty() ? "" : "disabled"}>Annulla modifiche</button>
-            <button class="primary" data-act="save" ${ready && this._dirty() ? "" : "disabled"}>Salva sul dispositivo</button>` : ""}
+            <button class="primary" data-act="save" ${ready && this._canSave() ? "" : "disabled"}>${!this._dirty() && this._misaligned() ? "Allinea la stanza" : "Salva sul dispositivo"}</button>` : ""}
         </div>
       </ha-card>`;
   }
 }
 
+if (!customElements.get("max-schedule-card")) {
 customElements.define("max-schedule-card", MaxScheduleCard);
 window.customCards = window.customCards || [];
 window.customCards.push({
   type: "max-schedule-card",
   name: "MAX! Schedule Card",
   preview: true,
-  description: "Visualizza e modifica il programma settimanale di un termostato senza toccarne lo stato.",
+  description: "Visualizza e modifica il programma settimanale dei termostati MAX! senza toccarne lo stato.",
 });
+}

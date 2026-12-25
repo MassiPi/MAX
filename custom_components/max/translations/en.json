@@ -1,14 +1,6 @@
 {
   "config": {
     "step": {
-      "user": {
-        "title": "ELV MAX! Configuration",
-        "description": "This integration connects Home Assistant to ELV MAX! Cube.\n• Insert host address\n• Insert connection port",
-        "data": {
-          "host": "Host address",
-          "port": "Connection port"
-        }
-      },
       "reconfigure": {
         "title": "ELV MAX! Configuration",
         "description": "This integration connects Home Assistant to ELV MAX! Cube.\n• Insert host address\n• Insert connection port",
@@ -16,20 +8,27 @@
           "host": "Host address",
           "port": "Connection port"
         }
+      },
+      "manual": {
+        "title": "ELV MAX! Configuration",
+        "description": "Enter the address of the MAX! Cube.",
+        "data": {
+          "host": "Host address",
+          "port": "Connection port"
+        }
+      },
+      "pick": {
+        "title": "Select your MAX! Cube",
+        "description": "Cubes found on your network",
+        "data": {
+          "cube": "Cube"
+        }
       }
     },
     "error": {
       "cannot_connect": "Cannot connect to CUBE.",
       "unknown": "Unknown error occurred."
     },
-
-	"issues": {
-	  "cube_unavailable": {
-		"title": "MAX! Cube unreachable",
-		"description": "Home Assistant cannot communicate with the MAX! Cube. Thermostats may become unavailable. Check the power supply, network connection, and communication with the Cube."
-	  }
-	},
-	
     "abort": {
       "already_configured": "Already configured",
       "reconfigure_successful": "Reconfiguration successful"
@@ -45,6 +44,9 @@
       },
       "link_error": {
         "name": "Link error"
+      },
+      "connected": {
+        "name": "Connection"
       }
     },
     "sensor": {
@@ -62,6 +64,15 @@
       },
       "free_memory_slots": {
         "name": "Free Memory Slots"
+      },
+      "pending_commands": {
+        "name": "Pending radio commands"
+      },
+      "ip_address": {
+        "name": "IP address"
+      },
+      "firmware": {
+        "name": "Firmware"
       }
     },
     "number": {
@@ -114,6 +125,125 @@
       },
       "decalc_time": {
         "name": "Decalcification Time"
+      }
+    },
+    "climate": {
+      "thermostat": {
+        "state_attributes": {
+          "preset_mode": {
+            "state": {
+              "none": "None",
+              "comfort": "Comfort",
+              "eco": "Eco",
+              "boost": "Boost",
+              "on": "On (valve open)",
+              "window_open": "Window open",
+              "vacation": "Vacation"
+            }
+          }
+        }
+      }
+    },
+    "switch": {
+      "display_actual": {
+        "name": "Display measured temperature"
+      }
+    },
+    "button": {
+      "reconnect": {
+        "name": "Reconnect"
+      },
+      "rediscover": {
+        "name": "Find Cube on network"
+      }
+    }
+  },
+  "issues": {
+    "cube_unavailable": {
+      "title": "MAX! Cube unreachable",
+      "description": "Home Assistant cannot communicate with the MAX! Cube. Thermostats may become unavailable. Check the power supply, network connection, and communication with the Cube."
+    }
+  },
+  "exceptions": {
+    "duty_cycle": {
+      "message": "The radio duty cycle of the MAX! Cube is exhausted (legal 1% airtime limit). The command was dropped after waiting: retry in a few minutes."
+    }
+  },
+  "services": {
+    "get_program": {
+      "name": "Get weekly programme",
+      "description": "Read the weekly programme of a thermostat or room.",
+      "fields": {
+        "entity_id": {
+          "name": "Entity",
+          "description": "Climate entity of the integration."
+        }
+      }
+    },
+    "set_program": {
+      "name": "Set weekly programme",
+      "description": "Write the weekly programme. Only changed days are sent.",
+      "fields": {
+        "entity_id": {
+          "name": "Entity",
+          "description": "Thermostat or room climate entity."
+        },
+        "whole_room": {
+          "name": "Whole room",
+          "description": "Write to every thermostat of the device's room with one radio message per day."
+        },
+        "program": {
+          "name": "Programme",
+          "description": "mon..sun, each a list of {until, temp}."
+        }
+      }
+    },
+    "set_vacation": {
+      "name": "Set vacation",
+      "description": "Hold a temperature until a date/time, then go back to the weekly programme.",
+      "fields": {
+        "entity_id": {
+          "name": "Entity",
+          "description": "Thermostat, room or Cube (whole house) climate entity."
+        },
+        "temperature": {
+          "name": "Temperature",
+          "description": "Temperature to keep."
+        },
+        "until": {
+          "name": "Until",
+          "description": "End of the vacation (30-minute resolution)."
+        }
+      }
+    },
+    "cube_send_command": {
+      "name": "Send raw command",
+      "description": "Advanced: send one LAN protocol command to the Cube.",
+      "fields": {
+        "entry_id": {
+          "name": "Cube",
+          "description": "Config entry (only needed with several Cubes)."
+        },
+        "command": {
+          "name": "Command",
+          "description": "One letter, e.g. l."
+        },
+        "argument": {
+          "name": "Argument",
+          "description": "Optional argument."
+        }
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Connection options",
+        "data": {
+          "scan_interval": "Polling interval (s)",
+          "confirm_timeout": "Max wait for device confirmation (s)",
+          "queue_max_wait": "Max wait in radio queue when duty cycle is full (min)"
+        }
       }
     }
   }

@@ -2,10 +2,11 @@ from .device import MaxDevice
 
 
 class MaxWindowShutter(MaxDevice):
-    def __init__(self):
-        super(MaxWindowShutter, self).__init__()
-        self.is_open = False
-        self.initialized = None
+    """Window contact."""
 
-    def __str__(self):
+    def __init__(self) -> None:
+        super().__init__()
+        self.is_open = False
+
+    def __str__(self) -> str:
         return self.describe("WINDOW", f"open={self.is_open}")

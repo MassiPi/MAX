@@ -1,262 +1,88 @@
-"""MAX! Cube configuration selects (coordinator-based)."""
+"""Configuration selects of radiator thermostats (boost duration, decalcification)."""
 
 from __future__ import annotations
 
-from datetime import time
+from dataclasses import dataclass
 
-from homeassistant.components.select import (
-    SelectEntity,
-    SelectEntityDescription,
-)
+from homeassistant.components.select import SelectEntity, SelectEntityDescription
 from homeassistant.const import EntityCategory
-from homeassistant.helpers import device_registry as dr
-from homeassistant.helpers.device_registry import DeviceInfo
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DOMAIN
+from .coordinator import MaxConfigEntry, MaxCoordinator, current_valve_config
+from .entity import MaxEntity
+from .maxcube.device import MaxDevice
+from .maxcube.protocol import BOOST_DURATION_CODES, PROTOCOL_DAYS
 
-
-BOOST_DURATIONS = [
-    "0",
-    "5",
-    "10",
-    "15",
-    "20",
-    "25",
-    "30",
-    "60",
-]
-
-DECALC_DAYS = [
-    "saturday",
-    "sunday",
-    "monday",
-    "tuesday",
-    "wednesday",
-    "thursday",
-    "friday",
-]
-
-DECALC_DAY_MAPPING = {
-    "sat": "saturday",
-    "saturday": "saturday",
-    "sun": "sunday",
-    "sunday": "sunday",
-    "mon": "monday",
-    "monday": "monday",
-    "tue": "tuesday",
-    "tuesday": "tuesday",
-    "wed": "wednesday",
-    "wednesday": "wednesday",
-    "thu": "thursday",
-    "thursday": "thursday",
-    "fri": "friday",
-    "friday": "friday",
-}
-
-# MAX! protocol: 0 = Saturday, 1 = Sunday, ..., 6 = Friday.
-DECALC_DAY_BY_PROTOCOL = {
-    0: "saturday",
-    1: "sunday",
-    2: "monday",
-    3: "tuesday",
-    4: "wednesday",
-    5: "thursday",
-    6: "friday",
-}
-
-DECALC_HOURS = [
-    f"{hour:02d}:00"
-    for hour in range(24)
-]
+BOOST_DURATIONS = [str(m) for m in BOOST_DURATION_CODES]  # "0" ... "30", "60"
+DECALC_DAYS = list(PROTOCOL_DAYS)                          # protocol order: 0 = Saturday
+DECALC_HOURS = [f"{h:02d}:00" for h in range(24)]
 
 
-class MaxCubeSelect(CoordinatorEntity, SelectEntity):
-    """Base MAX! configuration select."""
+@dataclass(frozen=True, kw_only=True)
+class MaxSelectDescription(SelectEntityDescription):
+    param: str
 
-    _attr_has_entity_name = True
+
+SELECTS = (
+    MaxSelectDescription(key="boost_duration", translation_key="boost_duration",
+                         icon="mdi:timer-outline", options=BOOST_DURATIONS, param="boostDuration"),
+    MaxSelectDescription(key="decalc_day", translation_key="decalc_day",
+                         icon="mdi:calendar", options=DECALC_DAYS, param="decalcDay"),
+    MaxSelectDescription(key="decalc_time", translation_key="decalc_time",
+                         icon="mdi:clock-outline", options=DECALC_HOURS, param="decalcTime"),
+)
+
+
+async def async_setup_entry(
+    hass: HomeAssistant, entry: MaxConfigEntry, async_add_entities: AddEntitiesCallback
+) -> None:
+    coordinator = entry.runtime_data
+    cube = coordinator.cube
+    entities: list[MaxSelect] = [
+        MaxSelect(coordinator, device, description)
+        for device in cube.devices
+        if device.is_thermostat()
+        for description in SELECTS
+    ]
+    async_add_entities(entities)
+
+
+class MaxSelect(MaxEntity, SelectEntity):
+    entity_description: MaxSelectDescription
     _attr_entity_category = EntityCategory.CONFIG
 
-    def __init__(
-        self,
-        coordinator,
-        device,
-        cube_device_id,
-        key,
-        translation_key,
-        #name,
-        icon,
-        options,
-        device_attr,
-    ):
-        """Initialize MAX! configuration select."""
+    def __init__(self, coordinator: MaxCoordinator, device: MaxDevice, description: MaxSelectDescription) -> None:
+        super().__init__(coordinator, device)
+        self.entity_description = description
+        self._attr_unique_id = f"{device.serial}_{description.key}"
 
-        super().__init__(coordinator)
-
-        self._device = device
-        self._key = key
-        self._device_attr = device_attr
-
-        self.entity_description = SelectEntityDescription(
-            key=key,
-            translation_key=translation_key,
-            #name=name,
-            icon=icon,
-            options=options,
-        )
-
-        self._attr_unique_id = f"{device.serial}_{key}"
-
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, device.serial)},
-            serial_number=device.serial,
-            name=device.name,
-            manufacturer="eQ-3",
-            model="MAX! Radiator Thermostat",
-            via_device_id=cube_device_id,
-        )
+    def _value(self):
+        return getattr(self._device, self.entity_description.key, None)
 
     @property
-    def current_option(self):
-        """Return current configuration option."""
-
-        value = getattr(self._device, self._key, None)
-
+    def current_option(self) -> str | None:
+        value = self._value()
         if value is None:
             return None
+        key = self.entity_description.key
+        if key == "boost_duration":
+            option = str(int(value))
+            return option if option in BOOST_DURATIONS else None
+        if key == "decalc_day":
+            return DECALC_DAYS[value] if 0 <= value < 7 else None
+        return f"{value:02d}:00" if 0 <= value <= 23 else None
 
-        # Boost duration: protocol values are minutes.
-        if self._key == "boost_duration":
-            try:
-                option = str(int(value))
-                return (
-                    option
-                    if option in BOOST_DURATIONS
-                    else None
-                )
-            except (ValueError, TypeError):
-                return None
+    def _to_value(self, option: str) -> int:
+        key = self.entity_description.key
+        if key == "boost_duration":
+            return int(option)
+        if key == "decalc_day":
+            return DECALC_DAYS.index(option)
+        return int(option.split(":")[0])
 
-        # Decalcification weekday.
-        if self._key == "decalc_day":
-            if isinstance(value, int):
-                return DECALC_DAY_BY_PROTOCOL.get(value)
-
-            normalized = str(value).strip().lower()
-            return DECALC_DAY_MAPPING.get(normalized)
-
-        # Decalcification hour.
-        if self._key == "decalc_time":
-            if isinstance(value, time):
-                hour = value.hour
-
-            elif isinstance(value, int):
-                hour = value
-
-            else:
-                try:
-                    hour = int(
-                        str(value).strip().split(":")[0]
-                    )
-                except (ValueError, TypeError, IndexError):
-                    return None
-
-            if 0 <= hour <= 23:
-                return f"{hour:02d}:00"
-
-            return None
-
-        return None
-
-    async def async_select_option(self, option: str):
-        """Write configuration to MAX! Cube."""
-
-        device = self._device
-
-        values = {
-            "boostValve": device.boost_value,
-            "boostDuration": device.boost_duration,
-            "maxValve": device.max_valve,
-            "valveOffset": device.valve_offset,
-            "decalcDay": device.decalc_day,
-            "decalcTime": device.decalc_time,
-        }
-
-        # Convert Home Assistant options to MAX! protocol values.
-        if self._key == "boost_duration":
-            option = int(option)
-
-        elif self._key == "decalc_day":
-            option = DECALC_DAYS.index(option)
-
-        elif self._key == "decalc_time":
-            option = int(option.split(":")[0])
-
-        values[self._device_attr] = option
-        
-        values[self._device_attr] = option
-
-        await self.coordinator.async_set_valve_config(
-            device,
-            **values,
-        )
-
-
-async def async_setup_entry(hass, entry, async_add_entities):
-    """Set up MAX! configuration selects."""
-
-    coordinator = hass.data[DOMAIN][entry.entry_id]
-
-    cube_device_id = dr.async_get_device_id_by_identifier(
-        hass,
-        (DOMAIN, coordinator.data["cube"].serial),
-        config_entry_id=entry.entry_id,
-    )
-
-    entities = []
-
-    for device in coordinator.data["devices"]:
-
-        # These settings are available only on radiator thermostats.
-        if not device.is_thermostat():
-            continue
-
-        entities.extend(
-            [
-                MaxCubeSelect(
-                    coordinator,
-                    device,
-                    cube_device_id,
-                    key="boost_duration",
-                    translation_key="boost_duration",
-                    #name="Boost Duration",
-                    icon="mdi:timer-outline",
-                    options=BOOST_DURATIONS,
-                    device_attr="boostDuration",
-                ),
-                MaxCubeSelect(
-                    coordinator,
-                    device,
-                    cube_device_id,
-                    key="decalc_day",
-                    translation_key="decalc_day",
-                    #name="Decalcification Day",
-                    icon="mdi:calendar",
-                    options=DECALC_DAYS,
-                    device_attr="decalcDay",
-                ),
-                MaxCubeSelect(
-                    coordinator,
-                    device,
-                    cube_device_id,
-                    key="decalc_time",
-                    translation_key="decalc_time",
-                    #name="Decalcification Hour",
-                    icon="mdi:clock-outline",
-                    options=DECALC_HOURS,
-                    device_attr="decalcTime",
-                ),
-            ]
-        )
-
-    async_add_entities(entities)
+    async def async_select_option(self, option: str) -> None:
+        value = self._to_value(option)
+        values = current_valve_config(self._device)
+        values[self.entity_description.param] = value
+        await self.coordinator.async_set_valve_config(self._device, **values)

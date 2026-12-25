@@ -1,20 +1,9 @@
-"""Support for MAX! Thermostats via MAX! Cube."""
+"""Climate entities: one per (wall) thermostat plus a whole-house Cube entity."""
 
 from __future__ import annotations
 
-from homeassistant.const import EntityCategory
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from homeassistant.helpers.device_registry import DeviceInfo
-from homeassistant.helpers import device_registry as dr
-
-from .const import DOMAIN
-
-from .maxcube.device import (
-    MAX_DEVICE_MODE_AUTOMATIC,
-    MAX_DEVICE_MODE_BOOST,
-    MAX_DEVICE_MODE_MANUAL,
-    MAX_DEVICE_MODE_VACATION,
-)
+import logging
+from typing import Any
 
 from homeassistant.components.climate import (
     ATTR_HVAC_MODE,
@@ -27,480 +16,217 @@ from homeassistant.components.climate import (
     HVACAction,
     HVACMode,
 )
-
 from homeassistant.const import ATTR_TEMPERATURE, UnitOfTemperature
 from homeassistant.core import HomeAssistant
-import logging
+from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
+
+from .const import ATTR_VACATION_UNTIL
+from .coordinator import MaxConfigEntry, MaxCoordinator
+from .entity import MaxEntity
+from .maxcube.device import (
+    MAX_DEVICE_MODE_AUTOMATIC,
+    MAX_DEVICE_MODE_BOOST,
+    MAX_DEVICE_MODE_MANUAL,
+    MAX_DEVICE_MODE_VACATION,
+    MaxDevice,
+)
+
 _LOGGER = logging.getLogger(__name__)
 
-ATTR_TEMPERATURE_OFFSET = "temp_offset"
-ATTR_WINDOW_OPEN_TEMP = "window_open_temp"
-ATTR_WINDOW_OPEN_DURATION = "window_open_duration"
-ATTR_BOOST_VALUE = "boost_value"
-ATTR_BOOST_DURATION = "boost_duration"
-ATTR_DECALC_DAY = "decalc_day"
-ATTR_DECALC_TIME = "decalc_time"
-ATTR_MAX_VALVE = "max_valve"
-ATTR_VALVE_OFFSET = "valve_offset"
-ATTR_COMFORT_TEMP = "comfort_temp"
-ATTR_ECO_TEMP = "eco_temp"
-#ATTR_ROOM = "room"
-#ATTR_DEVICE_RF_ADDRESS = "device_rf_address"
-PRESET_ON = "On"
-PRESET_WINDOW_OPEN = "Window Open"
+PRESET_ON = "on"
+PRESET_WINDOW_OPEN = "window_open"
 
-
-# There are two magic temperature values, which indicate:
-# Off (valve fully closed)
-OFF_TEMPERATURE = 4.5
-# On (valve fully open)
-ON_TEMPERATURE = 30.5
-
-# Lowest Value without turning off
+# Magic temperatures understood by the MAX! devices
+OFF_TEMPERATURE = 4.5   # valve fully closed
+ON_TEMPERATURE = 30.5   # valve fully open
 MIN_TEMPERATURE = 5.0
-# Largest Value without fully opening
 MAX_TEMPERATURE = 30.0
 
-async def async_setup_entry(hass, entry, async_add_entities):
-    """Setup climate entities."""
+HVAC_TO_MAX = {HVACMode.AUTO: MAX_DEVICE_MODE_AUTOMATIC, HVACMode.HEAT: MAX_DEVICE_MODE_MANUAL}
 
-    coordinator = hass.data[DOMAIN][entry.entry_id]
+PRESET_VACATION = "vacation"
+PRESETS = [PRESET_NONE, PRESET_COMFORT, PRESET_ECO, PRESET_WINDOW_OPEN, PRESET_ON, PRESET_BOOST]
 
-    cube_device_id = dr.async_get_device_id_by_identifier(
-        hass,
-        (DOMAIN, coordinator.cube.serial),
-        config_entry_id=entry.entry_id,
-    )
-    
-    entities = []
 
-    entities.append(MaxCubeClimate(coordinator, coordinator.data["cube"], cube_device_id))
-    for device in coordinator.data["devices"]:
-        if device.is_thermostat() or device.is_wallthermostat():
-            entities.append(MaxDeviceClimate(coordinator, device, cube_device_id))
-
+async def async_setup_entry(
+    hass: HomeAssistant, entry: MaxConfigEntry, async_add_entities: AddEntitiesCallback
+) -> None:
+    coordinator = entry.runtime_data
+    entities: list[ClimateEntity] = [MaxCubeClimate(coordinator, coordinator.cube)]
+    entities += [MaxDeviceClimate(coordinator, d) for d in coordinator.cube.climate_devices()]
     async_add_entities(entities)
-    
-    
-class MaxDeviceClimate(CoordinatorEntity, ClimateEntity):
-    """MAX! Device ClimateEntity."""
+
+
+class _MaxClimateBase(MaxEntity, ClimateEntity):
+    """Logic shared by the device and the Cube climate entities."""
+
+    _attr_name = None
     _attr_icon = "mdi:thermostat"
-    #_unrecorded_attributes = frozenset({
-    #    ATTR_WINDOW_OPEN_TEMP,
-    #    ATTR_TEMPERATURE_OFFSET,
-    #    ATTR_WINDOW_OPEN_DURATION,
-    #    ATTR_BOOST_VALUE,
-    #    ATTR_BOOST_DURATION,
-    #    ATTR_DECALC_DAY,
-    #    ATTR_DECALC_TIME,
-    #    ATTR_MAX_VALVE,
-    #    ATTR_VALVE_OFFSET,
-    #    ATTR_COMFORT_TEMP,
-    #    ATTR_ECO_TEMP,
-    #    #ATTR_ROOM,
-    #    #ATTR_DEVICE_RF_ADDRESS,
-    #})
-
+    _attr_translation_key = "thermostat"
     _attr_hvac_modes = [HVACMode.OFF, HVACMode.AUTO, HVACMode.HEAT]
+    _attr_preset_modes = PRESETS
+    _attr_temperature_unit = UnitOfTemperature.CELSIUS
+    _attr_target_temperature_step = 0.5
     _attr_supported_features = (
-        ClimateEntityFeature.TARGET_TEMPERATURE | ClimateEntityFeature.PRESET_MODE | ClimateEntityFeature.TURN_OFF | ClimateEntityFeature.TURN_ON
+        ClimateEntityFeature.TARGET_TEMPERATURE
+        | ClimateEntityFeature.PRESET_MODE
+        | ClimateEntityFeature.TURN_OFF
+        | ClimateEntityFeature.TURN_ON
     )
-    _enable_turn_on_off_backwards_compatibility = False
 
-    def __init__(self, coordinator, device, cube_device_id):
-        super().__init__(coordinator)
-        """Initialize MAX! Cube ClimateEntity."""
-        self._attr_room = device.room_id
-        self.coordinator = coordinator
-        self.room = self.coordinator.data["rooms_by_id"][device.room_id]
-        #self._attr_name = f"{device.name}"
-        self._attr_has_entity_name = True
-        self._attr_name = None        
-        self._device = device
-        #self._attr_should_poll = True
-        self._attr_unique_id = self._device.serial
-        self._attr_native_temperature_unit = UnitOfTemperature.CELSIUS
-        self._attr_preset_modes = [
-            PRESET_NONE, #probabilmente è mode auto
-            PRESET_COMFORT,
-            PRESET_ECO,
-            PRESET_WINDOW_OPEN,
-            PRESET_ON,
-            PRESET_BOOST
-        ]
-        #need to fix the window open temp for wall thermostat
-        if self._device.is_wallthermostat():
-            for dev in self.coordinator.data["devices_by_room"][device.room_id]:
-                if dev.is_thermostat() and dev.temperature_window_open > 0:
-                    self._device.temperature_window_open = dev.temperature_window_open
-                    break
+    def __init__(self, coordinator: MaxCoordinator, device: MaxDevice) -> None:
+        super().__init__(coordinator, device)
+        self._attr_unique_id = device.serial
 
-        # Device Info
-        if device.is_thermostat():
-            self._model="MAX! Radiator Thermostat"
-        elif device.is_wallthermostat():
-            self._model="MAX! Wall Thermostat"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, device.serial)},
-            serial_number=self._device.serial,
-            name=f"{device.name}",
-            manufacturer="eQ-3",
-            model=self._model,
-            via_device_id=cube_device_id,
-        )
-        
+    # ------------------------------------------------------------------ state
     @property
-    def min_temp(self):
-        """Return the minimum temperature."""
-        temp = self._device.min_temperature or MIN_TEMPERATURE
-        # OFF_TEMPERATURE (always off) a is valid temperature to maxcube but not to Home Assistant.
-        # We use HVACMode.OFF instead to represent a turned off thermostat.
-        return max(temp, MIN_TEMPERATURE)
+    def min_temp(self) -> float:
+        # OFF_TEMPERATURE is valid for MAX! but not for HA: we use HVACMode.OFF.
+        return max(self._device.min_temperature or MIN_TEMPERATURE, MIN_TEMPERATURE)
 
     @property
-    def max_temp(self):
-        """Return the maximum temperature."""
+    def max_temp(self) -> float:
         return self._device.max_temperature or MAX_TEMPERATURE
 
     @property
-    def native_current_temperature(self):
-        """Return the current temperature."""
+    def hvac_mode(self) -> HVACMode:
+        mode = self._device.mode
+        if mode in (MAX_DEVICE_MODE_AUTOMATIC, MAX_DEVICE_MODE_BOOST):
+            return HVACMode.AUTO
+        if self._device.target_temperature == OFF_TEMPERATURE:
+            return HVACMode.OFF
+        return HVACMode.HEAT
+
+    @property
+    def target_temperature(self) -> float | None:
+        temp = self._device.target_temperature
+        if temp is None or not self.min_temp <= temp <= self.max_temp:
+            return None
+        return temp
+
+    @property
+    def preset_modes(self) -> list[str]:
+        # "vacation" is shown only while active: it is set with max.set_vacation
+        if self._device.mode == MAX_DEVICE_MODE_VACATION:
+            return [*PRESETS, PRESET_VACATION]
+        return PRESETS
+
+    @property
+    def extra_state_attributes(self) -> dict | None:
+        until = getattr(self._device, "vacation_until", None)
+        return {ATTR_VACATION_UNTIL: until.isoformat()} if until else None
+
+    @property
+    def preset_mode(self) -> str:
+        dev = self._device
+        if dev.mode == MAX_DEVICE_MODE_VACATION:
+            return PRESET_VACATION
+        if dev.mode == MAX_DEVICE_MODE_BOOST:
+            return PRESET_BOOST
+        temp = dev.target_temperature
+        if temp is None or dev.mode == MAX_DEVICE_MODE_AUTOMATIC:
+            return PRESET_NONE
+        if temp == dev.comfort_temperature:
+            return PRESET_COMFORT
+        if temp == dev.eco_temperature:
+            return PRESET_ECO
+        if temp == ON_TEMPERATURE:
+            return PRESET_ON
+        if temp == getattr(dev, "temperature_window_open", None):
+            return PRESET_WINDOW_OPEN
+        return PRESET_NONE
+
+    # --------------------------------------------------------------- commands
+    async def _set(self, mode: int | None, temp: float | None) -> None:
+        await self.coordinator.async_set_temperature(self._device, temp, mode)
+
+    async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
+        if hvac_mode == HVACMode.OFF:
+            await self._set(MAX_DEVICE_MODE_MANUAL, OFF_TEMPERATURE)
+        elif hvac_mode == HVACMode.HEAT:
+            current = self._device.target_temperature
+            if current is None or current < self.min_temp:
+                current = self._device.comfort_temperature or self.min_temp
+            await self._set(MAX_DEVICE_MODE_MANUAL, min(max(current, self.min_temp), self.max_temp))
+        elif hvac_mode == HVACMode.AUTO:
+            await self._set(MAX_DEVICE_MODE_AUTOMATIC, None)
+        else:
+            raise ServiceValidationError(f"Unsupported HVAC mode {hvac_mode}")
+
+    async def async_turn_off(self) -> None:
+        await self.async_set_hvac_mode(HVACMode.OFF)
+
+    async def async_turn_on(self) -> None:
+        await self.async_set_hvac_mode(HVACMode.AUTO)
+
+    async def async_set_temperature(self, **kwargs: Any) -> None:
+        if (temp := kwargs.get(ATTR_TEMPERATURE)) is None:
+            raise ServiceValidationError(f"Missing '{ATTR_TEMPERATURE}'")
+        hvac_mode = kwargs.get(ATTR_HVAC_MODE)
+        if hvac_mode == HVACMode.OFF:
+            await self.async_set_hvac_mode(HVACMode.OFF)
+            return
+        # Bug fix: an HA HVACMode string was passed straight to the radio encoder.
+        # A new temperature without a mode means "manual at that temperature"
+        # (in AUTO a temperature is only valid until the next programme switch).
+        mode = HVAC_TO_MAX.get(hvac_mode, MAX_DEVICE_MODE_MANUAL)
+        if mode == MAX_DEVICE_MODE_AUTOMATIC:
+            mode = MAX_DEVICE_MODE_MANUAL
+        await self._set(mode, float(temp))
+
+    async def async_set_preset_mode(self, preset_mode: str) -> None:
+        dev = self._device
+        if preset_mode == PRESET_VACATION:
+            raise ServiceValidationError("Use the max.set_vacation action to start a vacation")
+        if preset_mode == PRESET_NONE:
+            await self._set(MAX_DEVICE_MODE_AUTOMATIC, None)
+        elif preset_mode == PRESET_BOOST:
+            await self._set(MAX_DEVICE_MODE_BOOST, dev.target_temperature or dev.comfort_temperature)
+        else:
+            temp = {
+                PRESET_COMFORT: dev.comfort_temperature,
+                PRESET_ECO: dev.eco_temperature,
+                PRESET_ON: ON_TEMPERATURE,
+                PRESET_WINDOW_OPEN: getattr(dev, "temperature_window_open", None),
+            }.get(preset_mode)
+            if not temp:
+                raise ServiceValidationError(f"Preset {preset_mode} not available")
+            await self._set(MAX_DEVICE_MODE_MANUAL, temp)
+
+
+class MaxDeviceClimate(_MaxClimateBase):
+    """A radiator or wall thermostat."""
+
+    @property
+    def current_temperature(self) -> float | None:
         return self._device.actual_temperature
 
     @property
-    def hvac_mode(self) -> HVACMode:
-        """Return current operation mode."""
-        mode = self._device.mode
-        if mode in (MAX_DEVICE_MODE_AUTOMATIC, MAX_DEVICE_MODE_BOOST):
-            return HVACMode.AUTO
-        if (
-            mode == MAX_DEVICE_MODE_MANUAL
-            and self._device.target_temperature == OFF_TEMPERATURE
-        ):
-            return HVACMode.OFF
-
-        return HVACMode.HEAT
-
-    def set_hvac_mode(self, hvac_mode: HVACMode) -> None:
-        """Set new target hvac mode."""
-        if hvac_mode == HVACMode.OFF:
-            self._set_target(MAX_DEVICE_MODE_MANUAL, OFF_TEMPERATURE)
-        elif hvac_mode == HVACMode.HEAT:
-            temp = max(self._device.target_temperature, self.min_temp)
-            self._set_target(MAX_DEVICE_MODE_MANUAL, temp)
-        elif hvac_mode == HVACMode.AUTO:
-            self._set_target(MAX_DEVICE_MODE_AUTOMATIC, None)
-        else:
-            raise ValueError(f"unsupported HVAC mode {hvac_mode}")
-
-    def turn_off(self) -> None:
-        self.set_hvac_mode(HVACMode.OFF)
-
-    def turn_on(self) -> None:
-        self.set_hvac_mode(HVACMode.AUTO)
-
-    def _set_target(self, mode, temp):
-        self.hass.create_task(
-            self.coordinator.async_set_temperature(
-                self._device,
-                temp,
-                mode,
-            )
-        )
-
-    @property
-    def hvac_action(self) -> HVACAction | None:
-        """Return the current running hvac operation if supported."""
-        valve = 0
-
+    def hvac_action(self) -> HVACAction:
         if self._device.is_thermostat():
-            valve = self._device.valve_position
-        elif self._device.is_wallthermostat():
-            for device in self.coordinator.data["devices_by_room"][self._device.room_id]:
-                if device.is_thermostat() and device.valve_position > 0:
-                    valve = device.valve_position
-                    break
-
-        # Assume heating when valve is open
+            valve = self._device.valve_position or 0
+        else:  # wall thermostat: look at the radiators of its room
+            valve = max(
+                (
+                    d.valve_position or 0
+                    for d in self.coordinator.cube.devices_by_room(self._device.room_id)
+                    if d.is_thermostat()
+                ),
+                default=0,
+            )
         if valve > 0:
             return HVACAction.HEATING
-
         return HVACAction.OFF if self.hvac_mode == HVACMode.OFF else HVACAction.IDLE
 
-    @property
-    def native_target_temperature(self):
-        """Return the temperature we try to reach."""
-        temp = self._device.target_temperature
-        if temp is None or temp < self.min_temp or temp > self.max_temp:
-            return None
-        return temp
 
-    def set_temperature(self, **kwargs: Any) -> None:
-        """Set new target temperatures."""
-        if (temp := kwargs.get(ATTR_TEMPERATURE)) is None:
-            raise ValueError(
-                f"No {ATTR_TEMPERATURE} parameter passed to set_temperature method."
-            )
-        if ( kwargs.get(ATTR_HVAC_MODE) is not None ):
-            self._set_target(kwargs.get(ATTR_HVAC_MODE), temp)
-        else:
-            self._set_target(None, temp)
+class MaxCubeClimate(_MaxClimateBase):
+    """Whole-house thermostat: commands are broadcast to every room by the Cube.
+
+    The Cube itself has no temperature: comfort/eco/window values are the
+    maximum among the thermostats (computed in the library).
+    """
 
     @property
-    def preset_mode(self):
-        """Return the current preset mode."""
-        if self._device.mode == MAX_DEVICE_MODE_BOOST:
-            return PRESET_BOOST
-        elif self._device.target_temperature == self._device.comfort_temperature:
-            return PRESET_COMFORT
-        elif self._device.target_temperature == self._device.eco_temperature:
-            return PRESET_ECO
-        elif self._device.target_temperature == ON_TEMPERATURE:
-            return PRESET_ON
-        elif self._device.target_temperature == self._device.temperature_window_open:
-            return PRESET_WINDOW_OPEN
-        return PRESET_NONE #auto?
-
-    def set_preset_mode(self, preset_mode: str) -> None:
-        """Set new operation mode."""
-        if preset_mode == PRESET_COMFORT:
-            self._set_target(None, self._device.comfort_temperature)
-        elif preset_mode == PRESET_ECO:
-            self._set_target(None, self._device.eco_temperature)
-        elif preset_mode == PRESET_ON:
-            self._set_target(None, ON_TEMPERATURE)
-        elif preset_mode == PRESET_NONE: #auto?
-            self._set_target(MAX_DEVICE_MODE_AUTOMATIC, None)
-        elif preset_mode == PRESET_BOOST: #only way to have boost
-            self._set_target(MAX_DEVICE_MODE_BOOST, None)
-        elif preset_mode == PRESET_WINDOW_OPEN:
-            self._set_target(None, self._device.temperature_window_open)
-        else:
-            raise ValueError(f"unsupported preset mode {preset_mode}")
-
-    #@property
-    #def extra_state_attributes(self):
-    #    """Return the optional state attributes."""
-    #    if self._device.is_thermostat():
-    #        return {ATTR_WINDOW_OPEN_TEMP: self._device.temperature_window_open,
-    #                ATTR_TEMPERATURE_OFFSET: self._device.temperature_offset,
-    #                ATTR_WINDOW_OPEN_DURATION: self._device.window_open_duration,
-    #                ATTR_BOOST_VALUE: self._device.boost_value,
-    #                ATTR_BOOST_DURATION: self._device.boost_duration,
-    #                ATTR_DECALC_DAY: self._device.decalc_day,
-    #                ATTR_DECALC_TIME: self._device.decalc_time,
-    #                ATTR_MAX_VALVE: self._device.max_valve,
-    #                ATTR_VALVE_OFFSET: self._device.valve_offset,
-    #                ATTR_COMFORT_TEMP: self._device.comfort_temperature,
-    #                ATTR_ECO_TEMP: self._device.eco_temperature,
-    #                #ATTR_ROOM: self._attr_room,
-    #                #ATTR_DEVICE_RF_ADDRESS: self._device.rf_address
-    #                }
-    #    
-    #    elif self._device.is_wallthermostat():
-    #        return {ATTR_WINDOW_OPEN_TEMP: self._device.temperature_window_open,
-    #                ATTR_COMFORT_TEMP: self._device.comfort_temperature,
-    #                ATTR_ECO_TEMP: self._device.eco_temperature,
-    #                #ATTR_ROOM: self._attr_room,
-    #                #ATTR_DEVICE_RF_ADDRESS: self._device.rf_address
-    #                }        
-    #    else:
-    #        return {}
-       
-class MaxCubeClimate(CoordinatorEntity, ClimateEntity):
-    """MAX! Device ClimateEntity."""
-    _attr_icon = "mdi:thermostat"
-    #_unrecorded_attributes = frozenset({
-    #    ATTR_WINDOW_OPEN_TEMP,
-    #    ATTR_COMFORT_TEMP,
-    #    ATTR_ECO_TEMP,
-    #    #ATTR_DEVICE_RF_ADDRESS,
-    #})
-
-    _attr_hvac_modes = [HVACMode.OFF, HVACMode.AUTO, HVACMode.HEAT]
-    _attr_supported_features = (
-        ClimateEntityFeature.TARGET_TEMPERATURE | ClimateEntityFeature.PRESET_MODE | ClimateEntityFeature.TURN_OFF | ClimateEntityFeature.TURN_ON
-    )
-    _enable_turn_on_off_backwards_compatibility = False
-
-    def __init__(self, coordinator, device, cube_device_id):
-        super().__init__(coordinator)
-        """Initialize MAX! Cube ClimateEntity."""
-        room = None
-        #self._attr_name = f"Home Cube"
-        self._attr_has_entity_name = True
-        self._attr_name = None        
-
-        #self._attr_should_poll = True
-        self._device = device
-        self.coordinator = coordinator
-        self._attr_unique_id = self._device.serial
-        self._attr_native_temperature_unit = UnitOfTemperature.CELSIUS
-        self._attr_preset_modes = [
-            PRESET_NONE, #probabilmente è mode auto
-            PRESET_COMFORT,
-            PRESET_ECO,
-            PRESET_WINDOW_OPEN,
-            PRESET_ON,
-            PRESET_BOOST
-        ]
-        #need to fix the temps for Cube. Taking data from devices
-        self._device.eco_temperature = 0.0
-        self._device.comfort_temperature = 0.0
-        self._device.temperature_window_open = 0.0
-        self._device.min_temperature = MIN_TEMPERATURE
-        #self._device.max_temperature = MAX_TEMPERATURE
-        self._device.max_temperature = ON_TEMPERATURE
-        #fake
-        self._device.mode = MAX_DEVICE_MODE_AUTOMATIC
-        self._device.target_temperature = (MIN_TEMPERATURE+MAX_TEMPERATURE)/2
-
-        for device in self._device.devices:
-            if device.is_thermostat() or device.is_wallthermostat():
-                # i assume every value in the system is good enough to be used for the whole home
-                self._device.eco_temperature = max(self._device.eco_temperature, device.eco_temperature)
-                self._device.comfort_temperature = max(self._device.comfort_temperature, device.comfort_temperature)
-                self._device.temperature_window_open = max(self._device.temperature_window_open, device.temperature_window_open)
-
-        # Device Info
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, self._device.serial)},
-            serial_number=self._device.serial,
-            name=f"{self._device.name}",
-            manufacturer="eQ-3",
-            model="MAX! Cube",
-        )
-        
-    @property
-    def min_temp(self):
-        """Return the minimum temperature."""
-        temp = self._device.min_temperature or MIN_TEMPERATURE
-        # OFF_TEMPERATURE (always off) a is valid temperature to maxcube but not to Home Assistant.
-        # We use HVACMode.OFF instead to represent a turned off thermostat.
-        return max(temp, MIN_TEMPERATURE)
-
-    @property
-    def max_temp(self):
-        """Return the maximum temperature."""
-        return self._device.max_temperature or MAX_TEMPERATURE
-
-    @property
-    def hvac_mode(self) -> HVACMode:
-        """Return current operation mode."""
-        mode = self._device.mode
-        if mode in (MAX_DEVICE_MODE_AUTOMATIC, MAX_DEVICE_MODE_BOOST):
-            return HVACMode.AUTO
-        if (
-            mode == MAX_DEVICE_MODE_MANUAL
-            and self._device.target_temperature == OFF_TEMPERATURE
-        ):
-            return HVACMode.OFF
-
-        return HVACMode.HEAT
-
-    def set_hvac_mode(self, hvac_mode: HVACMode) -> None: # THIS -< add device target_temperature
-        """Set new target hvac mode."""
-        if hvac_mode == HVACMode.OFF:
-            self._device.target_temperature = OFF_TEMPERATURE
-            self._device.mode = MAX_DEVICE_MODE_MANUAL
-            self._set_target(MAX_DEVICE_MODE_MANUAL, OFF_TEMPERATURE)
-        elif hvac_mode == HVACMode.HEAT:
-            self._device.mode = MAX_DEVICE_MODE_MANUAL
-            self._set_target(MAX_DEVICE_MODE_MANUAL, self._device.target_temperature)
-        elif hvac_mode == HVACMode.AUTO:
-            self._device.mode = MAX_DEVICE_MODE_AUTOMATIC
-            self._device.target_temperature = (MIN_TEMPERATURE+MAX_TEMPERATURE)/2
-            self._set_target(MAX_DEVICE_MODE_AUTOMATIC, 0)
-        else:
-            raise ValueError(f"unsupported HVAC mode {hvac_mode}")  
-    
-    def turn_off(self) -> None:
-        self.set_hvac_mode(HVACMode.OFF)
-
-    def turn_on(self) -> None:
-        self.set_hvac_mode(HVACMode.AUTO)
-
-    def _set_target(self, mode, temp):
-        self.hass.create_task(
-            self.coordinator.async_set_temperature(
-                self._device,
-                temp,
-                mode,
-            )
-        )
-
-    @property
-    def native_target_temperature(self):
-        """Return the temperature we try to reach."""
-        temp = self._device.target_temperature
-        if temp is None or temp < self.min_temp or temp > self.max_temp:
-            return None
-        return temp
-
-    def set_temperature(self, **kwargs: Any) -> None:
-        """Set new target temperatures."""
-        if (temp := kwargs.get(ATTR_TEMPERATURE)) is None:
-            raise ValueError(
-                f"No {ATTR_TEMPERATURE} parameter passed to set_temperature method."
-            )
-        self._device.target_temperature = temp
-        if ( kwargs.get(ATTR_HVAC_MODE) is not None ):
-            self._set_target(kwargs.get(ATTR_HVAC_MODE), temp)
-        else:
-            self._set_target(self._device.mode, temp)
-
-    @property
-    def preset_mode(self):
-        """Return the current preset mode."""
-        if self._device.target_temperature == self._device.comfort_temperature:
-            return PRESET_COMFORT
-        elif self._device.target_temperature == self._device.eco_temperature:
-            return PRESET_ECO
-        elif self._device.target_temperature == ON_TEMPERATURE:
-            return PRESET_ON
-        elif self._device.target_temperature == self._device.temperature_window_open:
-            return PRESET_WINDOW_OPEN
-        return PRESET_NONE #auto?
-        
-    def set_preset_mode(self, preset_mode: str) -> None: #THIS
-        """Set new operation mode."""
-        if preset_mode == PRESET_COMFORT:
-            self._device.target_temperature = self._device.comfort_temperature
-            self._set_target(self._device.mode, self._device.comfort_temperature) #perchè cambia mode?
-        elif preset_mode == PRESET_ECO:
-            self._device.target_temperature = self._device.eco_temperature
-            self._set_target(self._device.mode, self._device.eco_temperature) #perchè cambia mode?
-        elif preset_mode == PRESET_ON:
-            self._device.target_temperature = ON_TEMPERATURE
-            self._set_target(self._device.mode, ON_TEMPERATURE)
-        elif preset_mode == PRESET_NONE: #auto?
-            self._device.mode = MAX_DEVICE_MODE_AUTOMATIC
-            self._device.target_temperature = (MIN_TEMPERATURE+MAX_TEMPERATURE)/2
-            self._set_target(MAX_DEVICE_MODE_AUTOMATIC, 0)
-        elif preset_mode == PRESET_BOOST: #only way to have boost
-            self._device.mode = MAX_DEVICE_MODE_BOOST
-            self._set_target(MAX_DEVICE_MODE_BOOST, self._device.target_temperature)
-        elif preset_mode == PRESET_WINDOW_OPEN:
-            self._device.target_temperature = self._device.temperature_window_open
-            self._set_target(self._device.mode, self._device.temperature_window_open)
-        else:
-            raise ValueError(f"unsupported preset mode {preset_mode}")
-
-    #@property
-    #def extra_state_attributes(self):
-    #    """Return the optional state attributes."""
-    #    return {ATTR_WINDOW_OPEN_TEMP: self._device.temperature_window_open,
-    #            ATTR_COMFORT_TEMP: self._device.comfort_temperature,
-    #            ATTR_ECO_TEMP: self._device.eco_temperature,
-    #            #ATTR_DEVICE_RF_ADDRESS: self._device.rf_address
-    #            }
-       
-    def update(self) -> None:
-        """Get latest data from MAX! Cube."""
-        self._device.update()
-        for device in self._device.devices:
-            if device.is_thermostat() or device.is_wallthermostat():
-                # i assume every value in the system is good enough to be used for the whole home
-                self._device.eco_temperature = max(self._device.eco_temperature, device.eco_temperature)
-                self._device.comfort_temperature = max(self._device.comfort_temperature, device.comfort_temperature)
-                self._device.temperature_window_open = max(self._device.temperature_window_open, device.temperature_window_open)
+    def max_temp(self) -> float:
+        return ON_TEMPERATURE

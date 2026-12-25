@@ -1,190 +1,88 @@
-"""MAX! Cube sensors (coordinator-based)."""
+"""Sensors: valve position, diagnostics of devices and Cube."""
 
 from __future__ import annotations
 
-from homeassistant.components.sensor import SensorEntity
-from homeassistant.const import EntityCategory
-from homeassistant.helpers.device_registry import DeviceInfo
-from homeassistant.helpers import device_registry as dr
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
-import logging
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
 
-from .const import DOMAIN
+from homeassistant.components.sensor import SensorEntity, SensorEntityDescription, SensorStateClass
+from homeassistant.const import PERCENTAGE, EntityCategory
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-_LOGGER = logging.getLogger(__name__)
+from .coordinator import MaxConfigEntry, MaxCoordinator
+from .entity import MaxEntity
+from .maxcube.device import MaxDevice
 
-async def async_setup_entry(hass, entry, async_add_entities):
-    """Setup sensor entities."""
 
-    coordinator = hass.data[DOMAIN][entry.entry_id]
+@dataclass(frozen=True, kw_only=True)
+class MaxSensorDescription(SensorEntityDescription):
+    value_fn: Callable[[Any], Any]
 
-    cube_device_id = dr.async_get_device_id_by_identifier(
-        hass,
-        (DOMAIN, coordinator.cube.serial),
-        config_entry_id=entry.entry_id,
-    )
-    
-    entities = []
 
-    entities.append(MaxCubeSensorDuty(coordinator, coordinator.data["cube"], cube_device_id))
-    entities.append(MaxCubeSensorMemory(coordinator, coordinator.data["cube"], cube_device_id))
-    entities.append(MaxCubeRFAddressSensor(coordinator, coordinator.data["cube"], cube_device_id))
+VALVE = MaxSensorDescription(
+    key="valve", translation_key="valve", icon="mdi:valve",
+    native_unit_of_measurement=PERCENTAGE, state_class=SensorStateClass.MEASUREMENT,
+    value_fn=lambda d: d.valve_position,
+)
+ROOM = MaxSensorDescription(
+    key="room", translation_key="room", icon="mdi:door",
+    entity_category=EntityCategory.DIAGNOSTIC, value_fn=lambda d: d.room_id,
+)
+RF = MaxSensorDescription(
+    key="rf_address", translation_key="rf_address", icon="mdi:identifier",
+    entity_category=EntityCategory.DIAGNOSTIC, value_fn=lambda d: d.rf_address,
+)
+CUBE_SENSORS = (
+    MaxSensorDescription(
+        key="duty_cycle", translation_key="duty_cycle", icon="mdi:chart-line",
+        native_unit_of_measurement=PERCENTAGE, state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC, value_fn=lambda c: c.duty,
+    ),
+    MaxSensorDescription(
+        key="free_memory_slots", translation_key="free_memory_slots", icon="mdi:memory",
+        native_unit_of_measurement="slots", state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC, value_fn=lambda c: c.memory,
+    ),
+    RF,
+    MaxSensorDescription(
+        key="ip_address", translation_key="ip_address", icon="mdi:ip-network",
+        entity_category=EntityCategory.DIAGNOSTIC, value_fn=lambda c: c.host,
+    ),
+    MaxSensorDescription(
+        key="firmware", translation_key="firmware", icon="mdi:chip",
+        entity_category=EntityCategory.DIAGNOSTIC, value_fn=lambda c: c.firmware_version,
+    ),
+    MaxSensorDescription(
+        key="pending_commands", translation_key="pending_commands", icon="mdi:tray-full",
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC, value_fn=lambda c: c.pending_commands,
+    ),
+)
 
-    for device in coordinator.data["devices"]:
-        entities.append(MaxRoomSensor(coordinator, device, cube_device_id))
-        entities.append(MaxRFAddressSensor(coordinator, device, cube_device_id))
+
+async def async_setup_entry(
+    hass: HomeAssistant, entry: MaxConfigEntry, async_add_entities: AddEntitiesCallback
+) -> None:
+    coordinator = entry.runtime_data
+    cube = coordinator.cube
+    entities = [MaxSensor(coordinator, cube, d) for d in CUBE_SENSORS]
+    for device in cube.devices:
+        entities += [MaxSensor(coordinator, device, ROOM), MaxSensor(coordinator, device, RF)]
         if device.is_thermostat():
-            entities.append(MaxValveSensor(coordinator, device, cube_device_id))
-            
+            entities.append(MaxSensor(coordinator, device, VALVE))
     async_add_entities(entities)
 
-class MaxSensorBase(CoordinatorEntity, SensorEntity):
-    """Base sensor using coordinator."""
 
-    def __init__(self, coordinator, device, cube_device_id):
-        """Initialize sensor."""
+class MaxSensor(MaxEntity, SensorEntity):
+    entity_description: MaxSensorDescription
 
-        super().__init__(coordinator)
-
-        self._device = device
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, self._device.serial)},
-            serial_number=self._device.serial,
-            name=f"{self._device.name}",
-            manufacturer="eQ-3",
-            model="MAX! Radiator Thermostat",
-            via_device_id=cube_device_id
-        )
-        
-class MaxValveSensor(MaxSensorBase):
-    """Valve aperture sensor."""
-    _attr_icon = "mdi:valve"
-    #_attr_entity_category = EntityCategory.DIAGNOSTIC
-    _attr_native_unit_of_measurement = "%"
-    _attr_has_entity_name = True
-
-    def __init__(self, coordinator, device, cube_device_id):
-        super().__init__(coordinator, device, cube_device_id)
-
-        self._attr_translation_key = "valve"
-        #self._attr_name = f"valve"
-        self._attr_unique_id = f"{self._device.serial}_valve"
+    def __init__(self, coordinator: MaxCoordinator, device: MaxDevice, description: MaxSensorDescription) -> None:
+        super().__init__(coordinator, device)
+        self.entity_description = description
+        self._attr_unique_id = f"{device.serial}_{description.key}"
 
     @property
-    def native_value(self):
-        """Return valve position."""
-        return self._device.valve_position
-        
-        
-class MaxCubeSensorBase(CoordinatorEntity, SensorEntity):
-    """Base sensor using coordinator."""
-
-    def __init__(self, coordinator, device, cube_device_id):
-        """Initialize sensor."""
-
-        super().__init__(coordinator)
-
-        self._device = device
-        
-        # Device Info
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, self._device.serial)},
-            serial_number=self._device.serial,
-            name=f"{self._device.name}",
-            manufacturer="eQ-3",
-            model="MAX! Cube",
-        )
-        
-class MaxCubeSensorDuty(MaxCubeSensorBase):
-    """Duty Cycle sensor."""
-    _attr_icon = "mdi:chart-line"
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-    _attr_native_unit_of_measurement = "%"
-    _attr_has_entity_name = True
-
-    def __init__(self, coordinator, device, cube_device_id):
-        super().__init__(coordinator, device, cube_device_id)
-
-        self._attr_translation_key = "duty_cycle"
-        #self._attr_name = f"Duty Cycle"
-        self._attr_unique_id = f"{self._device.serial}_duty_cycle"
-
-    @property
-    def native_value(self):
-        """Return valve position."""
-        return self._device.duty
-        
-class MaxCubeSensorMemory(MaxCubeSensorBase):
-    """Free memory slots sensor."""
-    _attr_icon = "mdi:memory"
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-    _attr_native_unit_of_measurement = "slots"
-    _attr_has_entity_name = True
-
-    def __init__(self, coordinator, device, cube_device_id):
-        super().__init__(coordinator, device, cube_device_id)
-
-        self._attr_translation_key = "free_memory_slots"
-        #self._attr_name = f"Free Memory Slots"
-        self._attr_unique_id = f"{self._device.serial}_free_memory_slots"
-
-    @property
-    def native_value(self):
-        """Return memory."""
-        value = self._device.memory
-        return int(value) if value is not None else None
-
-class MaxRoomSensor(MaxSensorBase):
-    """Room number sensor."""
-
-    _attr_icon = "mdi:door"
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-    _attr_has_entity_name = True
-
-    def __init__(self, coordinator, device, cube_device_id):
-        super().__init__(coordinator, device, cube_device_id)
-
-        self._attr_translation_key = "room"
-        #self._attr_name = "Room"
-        self._attr_unique_id = f"{self._device.serial}_room"
-
-    @property
-    def native_value(self):
-        return self._device.room_id
-
-
-class MaxRFAddressSensor(MaxSensorBase):
-    """RF address sensor."""
-
-    _attr_icon = "mdi:identifier"
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-    _attr_has_entity_name = True
-
-    def __init__(self, coordinator, device, cube_device_id):
-        super().__init__(coordinator, device, cube_device_id)
-
-        self._attr_translation_key = "rf_address"
-        #self._attr_name = "RF Address"
-        self._attr_unique_id = f"{self._device.serial}_rf_address"
-
-    @property
-    def native_value(self):
-        return self._device.rf_address
-
-class MaxCubeRFAddressSensor(MaxCubeSensorBase):
-    """RF address sensor."""
-
-    _attr_icon = "mdi:identifier"
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-    _attr_has_entity_name = True
-
-    def __init__(self, coordinator, device, cube_device_id):
-        super().__init__(coordinator, device, cube_device_id)
-
-        self._attr_translation_key = "rf_address"
-        #self._attr_name = "RF Address"
-        self._attr_unique_id = f"{self._device.serial}_rf_address"
-
-    @property
-    def native_value(self):
-        return self._device.rf_address
+    def native_value(self) -> Any:
+        return self.entity_description.value_fn(self._device)

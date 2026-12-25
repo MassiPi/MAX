@@ -1,14 +1,6 @@
 {
   "config": {
     "step": {
-      "user": {
-        "title": "Configurazione ELV MAX!",
-        "description": "Questa integrazione collega Home Assistant a ELV MAX! Cube.\n• Inserisci l'indirizzo del Cube\n• Inserisci la porta di connessione",
-        "data": {
-          "host": "Indirizzo Cube",
-          "port": "Porta di connessione"
-        }
-      },
       "reconfigure": {
         "title": "Configurazione ELV MAX!",
         "description": "Questa integrazione collega Home Assistant a ELV MAX! Cube.\n• Inserisci l'indirizzo del Cube\n• Inserisci la porta di connessione",
@@ -16,20 +8,27 @@
           "host": "Indirizzo Cube",
           "port": "Porta di connessione"
         }
+      },
+      "manual": {
+        "title": "Configurazione ELV MAX!",
+        "description": "Inserisci l'indirizzo del MAX! Cube.",
+        "data": {
+          "host": "Indirizzo Cube",
+          "port": "Porta di connessione"
+        }
+      },
+      "pick": {
+        "title": "Seleziona il MAX! Cube",
+        "description": "Cube trovati nella rete",
+        "data": {
+          "cube": "Cube"
+        }
       }
     },
     "error": {
       "cannot_connect": "Impossibile connettersi a CUBE.",
       "unknown": "Errore sconosciuto."
     },
-
-	"issues": {
-	  "cube_unavailable": {
-		"title": "MAX! Cube non raggiungibile",
-		"description": "Home Assistant non riesce a comunicare con il MAX! Cube. I termostati potrebbero risultare non disponibili. Controlla l'alimentazione, la connessione di rete e la comunicazione con il Cube."
-	  }
-	},
-	
     "abort": {
       "already_configured": "Già configurato",
       "reconfigure_successful": "Riconfigurato correttamente"
@@ -45,6 +44,9 @@
       },
       "link_error": {
         "name": "Collegamento"
+      },
+      "connected": {
+        "name": "Connessione"
       }
     },
     "sensor": {
@@ -62,6 +64,15 @@
       },
       "free_memory_slots": {
         "name": "Slot memoria liberi"
+      },
+      "pending_commands": {
+        "name": "Comandi radio in attesa"
+      },
+      "ip_address": {
+        "name": "Indirizzo IP"
+      },
+      "firmware": {
+        "name": "Firmware"
       }
     },
     "number": {
@@ -114,6 +125,125 @@
       },
       "decalc_time": {
         "name": "Ora anticalcare"
+      }
+    },
+    "climate": {
+      "thermostat": {
+        "state_attributes": {
+          "preset_mode": {
+            "state": {
+              "none": "Nessuno",
+              "comfort": "Comfort",
+              "eco": "Eco",
+              "boost": "Boost",
+              "on": "Acceso (valvola aperta)",
+              "window_open": "Finestra aperta",
+              "vacation": "Vacanza"
+            }
+          }
+        }
+      }
+    },
+    "switch": {
+      "display_actual": {
+        "name": "Display temperatura misurata"
+      }
+    },
+    "button": {
+      "reconnect": {
+        "name": "Riconnetti"
+      },
+      "rediscover": {
+        "name": "Cerca Cube in rete"
+      }
+    }
+  },
+  "issues": {
+    "cube_unavailable": {
+      "title": "MAX! Cube non raggiungibile",
+      "description": "Home Assistant non riesce a comunicare con il MAX! Cube. I termostati potrebbero risultare non disponibili. Controlla l'alimentazione, la connessione di rete e la comunicazione con il Cube."
+    }
+  },
+  "exceptions": {
+    "duty_cycle": {
+      "message": "Il duty cycle radio del MAX! Cube è esaurito (limite di legge dell'1% di trasmissione). Il comando è stato scartato dopo l'attesa: riprova tra qualche minuto."
+    }
+  },
+  "services": {
+    "get_program": {
+      "name": "Leggi programma settimanale",
+      "description": "Legge il programma settimanale di un termostato o di una stanza.",
+      "fields": {
+        "entity_id": {
+          "name": "Entità",
+          "description": "Entità climate dell'integrazione."
+        }
+      }
+    },
+    "set_program": {
+      "name": "Scrivi programma settimanale",
+      "description": "Scrive il programma settimanale. Vengono inviati solo i giorni modificati.",
+      "fields": {
+        "entity_id": {
+          "name": "Entità",
+          "description": "Entità climate di termostato o stanza."
+        },
+        "whole_room": {
+          "name": "Tutta la stanza",
+          "description": "Scrive su tutti i termostati della stanza con un solo messaggio radio al giorno."
+        },
+        "program": {
+          "name": "Programma",
+          "description": "mon..sun, ognuno una lista di {until, temp}."
+        }
+      }
+    },
+    "set_vacation": {
+      "name": "Imposta vacanza",
+      "description": "Mantiene una temperatura fino a data/ora, poi torna al programma settimanale.",
+      "fields": {
+        "entity_id": {
+          "name": "Entità",
+          "description": "Termostato, stanza o Cube (tutta la casa)."
+        },
+        "temperature": {
+          "name": "Temperatura",
+          "description": "Temperatura da mantenere."
+        },
+        "until": {
+          "name": "Fino a",
+          "description": "Fine della vacanza (risoluzione 30 minuti)."
+        }
+      }
+    },
+    "cube_send_command": {
+      "name": "Invia comando grezzo",
+      "description": "Avanzato: invia un comando del protocollo LAN al Cube.",
+      "fields": {
+        "entry_id": {
+          "name": "Cube",
+          "description": "Config entry (serve solo con più Cube)."
+        },
+        "command": {
+          "name": "Comando",
+          "description": "Una lettera, es. l."
+        },
+        "argument": {
+          "name": "Argomento",
+          "description": "Argomento facoltativo."
+        }
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Opzioni di connessione",
+        "data": {
+          "scan_interval": "Intervallo di aggiornamento (s)",
+          "confirm_timeout": "Attesa massima conferma dai dispositivi (s)",
+          "queue_max_wait": "Attesa massima in coda radio con duty cycle pieno (min)"
+        }
       }
     }
   }

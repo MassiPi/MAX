@@ -1,123 +1,94 @@
-"""MAX! Cube binary sensors (coordinator-based)."""
+"""Binary sensors: window contacts, low battery, link error."""
 
 from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
 
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
     BinarySensorEntity,
+    BinarySensorEntityDescription,
 )
 from homeassistant.const import EntityCategory
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from homeassistant.helpers.device_registry import DeviceInfo
-from homeassistant.helpers import device_registry as dr
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DOMAIN
+from .coordinator import MaxConfigEntry, MaxCoordinator
+from .entity import MaxEntity
+from .maxcube.device import MaxDevice
 
-async def async_setup_entry(hass, entry, async_add_entities):
-    """Setup binary sensors."""
 
-    coordinator = hass.data[DOMAIN][entry.entry_id]
+@dataclass(frozen=True, kw_only=True)
+class MaxBinaryDescription(BinarySensorEntityDescription):
+    is_on_fn: Callable[[MaxDevice], bool | None]
+    always_available: bool = False
 
-    cube_device_id = dr.async_get_device_id_by_identifier(
-        hass,
-        (DOMAIN, coordinator.cube.serial),
-        config_entry_id=entry.entry_id,
-    )
-    
-    entities = []
 
-    for device in coordinator.data["devices"]:
-        entities.append(MaxCubeBattery(coordinator, device, cube_device_id))
-        entities.append(MaxCubeLink(coordinator, device, cube_device_id))
-        #entities.append(MaxCubeBattery(coordinator, device))
-        #entities.append(MaxCubeLink(coordinator, device))
+SHUTTER = MaxBinaryDescription(
+    key="shutter", translation_key="shutter", device_class=BinarySensorDeviceClass.WINDOW,
+    is_on_fn=lambda d: d.is_open,
+)
+BATTERY = MaxBinaryDescription(
+    key="battery", translation_key="battery", device_class=BinarySensorDeviceClass.BATTERY,
+    entity_category=EntityCategory.DIAGNOSTIC, always_available=True,
+    is_on_fn=lambda d: None if d.battery is None else d.battery == 1,
+)
+LINK = MaxBinaryDescription(
+    key="link_error", translation_key="link_error", device_class=BinarySensorDeviceClass.PROBLEM,
+    entity_category=EntityCategory.DIAGNOSTIC, always_available=True,
+    is_on_fn=lambda d: None if d.link_error is None else d.link_error == 1,
+)
 
+
+async def async_setup_entry(
+    hass: HomeAssistant, entry: MaxConfigEntry, async_add_entities: AddEntitiesCallback
+) -> None:
+    coordinator = entry.runtime_data
+    entities: list[BinarySensorEntity] = [MaxCubeConnected(coordinator)]
+    for device in coordinator.cube.devices:
+        entities += [MaxBinarySensor(coordinator, device, BATTERY), MaxBinarySensor(coordinator, device, LINK)]
         if device.is_windowshutter():
-            entities.append(MaxCubeShutter(coordinator, device, cube_device_id))
-            #entities.append(MaxCubeShutter(coordinator, device))
-
+            entities.append(MaxBinarySensor(coordinator, device, SHUTTER))
     async_add_entities(entities)
 
-class MaxCubeBinaryBase(CoordinatorEntity, BinarySensorEntity):
-    """Base binary sensor using coordinator."""
 
-    def __init__(self, coordinator, device, cube_device_id):
-        super().__init__(coordinator)
+class MaxBinarySensor(MaxEntity, BinarySensorEntity):
+    entity_description: MaxBinaryDescription
 
-        self._device = device
-        self._room = self.coordinator.data["rooms_by_id"][device.room_id]
-        
-        model = None
-
-        if device.is_windowshutter():
-            model = "MAX! Window Contact"
-        elif device.is_thermostat():
-            model = "MAX! Radiator Thermostat"
-        elif device.is_wallthermostat():
-            model = "MAX! Wall Thermostat"
-
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, device.serial)},
-            serial_number=self._device.serial,
-            name=f"{device.name}",
-            manufacturer="eQ-3",
-            model=model,
-            via_device_id=cube_device_id,
-            #via_device=(DOMAIN, self.coordinator.cube.serial),
-        )
-        
-class MaxCubeShutter(MaxCubeBinaryBase):
-    """Window shutter sensor."""
-
-    _attr_device_class = BinarySensorDeviceClass.WINDOW
-
-    def __init__(self, coordinator, device, cube_device_id):
-        super().__init__(coordinator, device, cube_device_id)
-
-        #self._attr_name = f"{device.name}"
-        self._attr_has_entity_name = True
-        self._attr_translation_key = "shutter"
-        #self._attr_name = f"shutter"  
-        self._attr_unique_id = f"{device.serial}_shutter"
+    def __init__(self, coordinator: MaxCoordinator, device: MaxDevice, description: MaxBinaryDescription) -> None:
+        super().__init__(coordinator, device)
+        self.entity_description = description
+        self._attr_unique_id = f"{device.serial}_{description.key}"
 
     @property
-    def is_on(self):
-        return self._device.is_open
-        
-class MaxCubeBattery(MaxCubeBinaryBase):
-    """Battery sensor."""
+    def available(self) -> bool:
+        # The link-error and battery sensors must stay visible exactly when the
+        # device has a radio problem.
+        if self.entity_description.always_available:
+            return self.coordinator.last_update_success
+        return super().available
 
-    _attr_device_class = BinarySensorDeviceClass.BATTERY
+    @property
+    def is_on(self) -> bool | None:
+        return self.entity_description.is_on_fn(self._device)
+
+
+class MaxCubeConnected(MaxEntity, BinarySensorEntity):
+    """TCP connection to the Cube is open."""
+
+    _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
     _attr_entity_category = EntityCategory.DIAGNOSTIC
-    
-    def __init__(self, coordinator, device, cube_device_id):
-        super().__init__(coordinator, device, cube_device_id)
+    _attr_translation_key = "connected"
 
-        #self._attr_name = f"{device.name} battery"
-        self._attr_has_entity_name = True
-        self._attr_translation_key = "battery"
-        #self._attr_name = f"battery"  
-        self._attr_unique_id = f"{device.serial}_battery"
+    def __init__(self, coordinator: MaxCoordinator) -> None:
+        super().__init__(coordinator, coordinator.cube)
+        self._attr_unique_id = f"{coordinator.cube.serial}_connected"
 
     @property
-    def is_on(self):
-        return self._device.battery == 1
-        
-class MaxCubeLink(MaxCubeBinaryBase):
-    """Link error sensor."""
-
-    _attr_device_class = BinarySensorDeviceClass.PROBLEM
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-    
-    def __init__(self, coordinator, device, cube_device_id):
-        super().__init__(coordinator, device, cube_device_id)
-
-        #self._attr_name = f"{device.name} link error"
-        self._attr_has_entity_name = True
-        self._attr_translation_key = "link_error"
-        #self._attr_name = f"link error"  
-        self._attr_unique_id = f"{device.serial}_link_error"
+    def available(self) -> bool:
+        return True
 
     @property
-    def is_on(self):
-        return self._device.link_error == 1
+    def is_on(self) -> bool:
+        return self.coordinator.cube.connected
