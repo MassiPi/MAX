@@ -331,6 +331,10 @@ no Home Assistant needed. GitHub Actions also runs `hassfest` and the HACS valid
 ## Changelog
 
 ### 2.2.1 – 2026-12-18
+**Configure dialog**
+* Connection options shown as number boxes with unit instead of sliders, so the
+  current value is always visible.
+
 **Card fixes**
 * Schedule card: when the thermostats of a room have different programmes, the
   *Align the room* button writes the programme shown to every thermostat of the
