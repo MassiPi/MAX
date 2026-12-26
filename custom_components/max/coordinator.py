@@ -164,15 +164,21 @@ class MaxCoordinator(DataUpdateCoordinator[MaxData]):
     async def async_list_backups(self) -> list[dict]:
         return (await self._backups.async_load()) or []
 
-    async def _async_backup(self, reason: str) -> None:
+    async def _async_backup(self, reason: str, *, force: bool = False) -> bool:
+        """Store the current metadata; ``force`` stores it even if unchanged.
+
+        Returns False when there is no metadata to store (or it is unchanged
+        and ``force`` is False).
+        """
         raw = self.cube.metadata_raw
         if not raw:
-            return
+            return False
         backups = await self.async_list_backups()
-        if backups and backups[-1]["metadata"] == raw:
-            return
+        if backups and backups[-1]["metadata"] == raw and not force:
+            return False
         backups.append({"time": dt_util.now().isoformat(timespec="seconds"), "reason": reason, "metadata": raw})
         await self._backups.async_save(backups[-self.BACKUPS_KEPT :])
+        return True
 
     async def async_house(self, reason: str, coro_factory) -> Any:
         """Run one house operation: backup, execute, reload the entities.

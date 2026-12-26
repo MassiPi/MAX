@@ -259,6 +259,7 @@
           "add_room": "Create a room",
           "rename_room": "Rename a room",
           "remove_room": "Delete an empty room",
+          "backup": "Make a backup",
           "restore": "Restore a metadata backup"
         }
       },
@@ -342,7 +343,9 @@
       "no_empty_rooms": "There are no empty rooms.",
       "no_backups": "No backup yet.",
       "no_device_found": "No device answered within 60 seconds. Check the device is in pairing mode and close to the Cube, then retry.",
-      "operation_failed": "Operation failed: {error}"
+      "operation_failed": "Operation failed: {error}",
+      "backup_done": "Backup stored. The last 20 backups are kept in Home Assistant, file `config/{path}` (also included in the Home Assistant backups). Restore them with *Restore a metadata backup*.",
+      "backup_nothing": "The Cube metadata has not been received yet: nothing to back up."
     },
     "error": {
       "operation_failed": "Operation failed: {error}"

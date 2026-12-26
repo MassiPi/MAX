@@ -105,13 +105,16 @@ use **Reconfigure** on the integration card, or the *Find Cube on network* butto
 | Rename a device / a room | Names are stored in the Cube (max 32 bytes; room names must be unique) |
 | Create a room / Delete an empty room | Up to 20 rooms |
 | Remove a device | Unlinks it and deletes it from the Cube. *Force* skips the radio part (device broken or gone) |
+| Make a backup | Stores a copy of the current Cube metadata (names, rooms, membership) |
 | Restore a metadata backup | Writes back names, rooms and membership as they were before an operation |
 
 How it works: like the original eQ-3 software, every operation first **wakes up
 the devices of the room**, then sends the radio messages that create or remove the
 direct links between the devices and the room group, and finally writes the
 **metadata block** of the Cube as a whole. A backup of the metadata is stored in
-Home Assistant before every change (last 20 kept, also via `max.backup_metadata`).
+Home Assistant before every change, or on demand with *Make a backup* or `max.backup_metadata`.
+The last 20 are kept in `config/.storage/max.<entry id>.metadata_backups`, which is also
+included in the Home Assistant backups.
 
 While waiting (pairing, radio messages) the dialog shows Home Assistant's standard
 progress spinner. If a radio message fails half way (duty cycle, device out of range),
@@ -362,6 +365,11 @@ no Home Assistant needed. GitHub Actions also runs `hassfest` and the HACS valid
 ## Changelog
 
 ### 3.0.0 – 2026-12-18
+**Configure dialog**
+* *Make a backup* entry in the menu (manual backup of the Cube metadata).
+* Connection options shown as number boxes with unit instead of sliders, so the
+  current value is always visible.
+
 **Card fixes**
 * Schedule card: when the thermostats of a room have different programmes, the
   *Align the room* button writes the programme shown to every thermostat of the

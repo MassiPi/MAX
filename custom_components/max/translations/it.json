@@ -259,6 +259,7 @@
           "add_room": "Crea una stanza",
           "rename_room": "Rinomina una stanza",
           "remove_room": "Elimina una stanza vuota",
+          "backup": "Fai un backup",
           "restore": "Ripristina un backup dei metadati"
         }
       },
@@ -342,7 +343,9 @@
       "no_empty_rooms": "Non ci sono stanze vuote.",
       "no_backups": "Nessun backup disponibile.",
       "no_device_found": "Nessun dispositivo ha risposto entro 60 secondi. Controlla che sia in modalità accoppiamento e vicino al Cube, poi riprova.",
-      "operation_failed": "Operazione non riuscita: {error}"
+      "operation_failed": "Operazione non riuscita: {error}",
+      "backup_done": "Backup salvato. Home Assistant conserva gli ultimi 20 backup nel file `config/{path}` (incluso anche nei backup di Home Assistant). Si ripristinano con *Ripristina un backup dei metadati*.",
+      "backup_nothing": "I metadati del Cube non sono ancora stati ricevuti: non c'è niente da salvare."
     },
     "error": {
       "operation_failed": "Operazione non riuscita: {error}"

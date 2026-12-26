@@ -10,6 +10,7 @@ import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.selector import NumberSelector, NumberSelectorConfig, NumberSelectorMode
 
 from .const import (
     CONF_CONFIRM_TIMEOUT,
@@ -28,6 +29,15 @@ from .maxcube.discovery import DiscoveredCube, async_discover
 from .maxcube.exceptions import MaxCubeError
 
 MANUAL = "manual"
+
+
+def _box(minimum: int, maximum: int, unit: str):
+    """Number input box with unit: shows the current value (a slider does not)."""
+    return vol.All(
+        NumberSelector(NumberSelectorConfig(min=minimum, max=maximum, step=1,
+                                            unit_of_measurement=unit, mode=NumberSelectorMode.BOX)),
+        vol.Coerce(int),
+    )
 
 
 def _schema(defaults: dict[str, Any] | None = None) -> vol.Schema:
@@ -155,7 +165,7 @@ class MaxOptionsFlow(OptionsFlow):
         return self.async_show_menu(
             step_id="init",
             menu_options=["connection", "pair", "move", "rename_device", "remove", "add_room",
-                          "rename_room", "remove_room", "restore"],
+                          "rename_room", "remove_room", "backup", "restore"],
         )
 
     # ----------------------------------------------------------- connection
@@ -168,13 +178,27 @@ class MaxOptionsFlow(OptionsFlow):
             data_schema=vol.Schema(
                 {
                     vol.Required(CONF_SCAN_INTERVAL, default=o.get(CONF_SCAN_INTERVAL, SCAN_INTERVAL_SECONDS)):
-                        vol.All(vol.Coerce(int), vol.Range(min=10, max=600)),
+                        _box(10, 600, "s"),
                     vol.Required(CONF_CONFIRM_TIMEOUT, default=o.get(CONF_CONFIRM_TIMEOUT, DEFAULT_CONFIRM_TIMEOUT)):
-                        vol.All(vol.Coerce(int), vol.Range(min=3, max=120)),
+                        _box(3, 120, "s"),
                     vol.Required(CONF_QUEUE_MAX_WAIT, default=o.get(CONF_QUEUE_MAX_WAIT, DEFAULT_QUEUE_MAX_WAIT)):
-                        vol.All(vol.Coerce(int), vol.Range(min=0, max=60)),
+                        _box(0, 60, "min"),
                 }
             ),
+        )
+
+    # ---------------------------------------------------------------- backup
+    async def async_step_backup(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Store a copy of the current Cube metadata (manual backup)."""
+        try:
+            stored = await self._coordinator._async_backup("manual backup", force=True)
+        except HomeAssistantError as err:
+            return self.async_abort(reason="operation_failed", description_placeholders={"error": str(err)})
+        if not stored:
+            return self.async_abort(reason="backup_nothing")
+        return self.async_abort(
+            reason="backup_done",
+            description_placeholders={"path": f".storage/{DOMAIN}.{self.config_entry.entry_id}.metadata_backups"},
         )
 
     # -------------------------------------------------------------- helpers
